@@ -65,6 +65,7 @@ class Accounts(app: Application) : AndroidViewModel(app) {
     val list = mutableStateListOf<Matrix>().apply { slots(app).forEach { add(Matrix(app, it)) } }
     var current by mutableStateOf(list.first())
     var editProfile by mutableStateOf(false)
+    var showSettings by mutableStateOf(false)
     var share by mutableStateOf<Shared?>(null)
     var target by mutableStateOf<Pair<String, String>?>(null)
     var push by mutableStateOf(PushService.enabled(app))
@@ -107,6 +108,7 @@ fun AccountMenu(accounts: Accounts, verify: () -> Unit, importKeys: () -> Unit) 
         }
         HorizontalDivider()
         DropdownMenuItem({ Text("Profil bearbeiten") }, { open = false; accounts.editProfile = true })
+        DropdownMenuItem({ Text("Einstellungen") }, { open = false; accounts.showSettings = true })
         val context = androidx.compose.ui.platform.LocalContext.current
         var push by remember { mutableStateOf(Push.enabled(context)) }
         val found = remember(open) { Push.distributors(context) }

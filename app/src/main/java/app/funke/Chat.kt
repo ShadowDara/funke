@@ -213,7 +213,7 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
                             onClick = { if (marked.isNotEmpty()) marked = if (msg.id in marked) marked - msg.id else marked + msg.id },
                             onLongClick = { selected = msg }),
                         color = if (msg.id in marked) MaterialTheme.colorScheme.tertiaryContainer
-                            else if (mine) MaterialTheme.colorScheme.primaryContainer else if (androidx.compose.foundation.isSystemInDarkTheme()) MaterialTheme.colorScheme.surfaceVariant
+                            else if (mine) MaterialTheme.colorScheme.primaryContainer else if (isAppDark) MaterialTheme.colorScheme.surfaceVariant
                             else MaterialTheme.colorScheme.surface) {
                         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                             if (!mine) Text(m.name(msg.sender), color = MaterialTheme.colorScheme.primary,

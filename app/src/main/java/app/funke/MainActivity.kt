@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -77,6 +78,7 @@ class MainActivity : ComponentActivity() {
         if (state == null && intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handleIntent(intent)
         if (PushService.enabled(this)) PushService.set(this, true)
         Push.register(this)
+        Appearance.load(this)
         setContent {
             FunkeTheme {
                 Surface(Modifier.fillMaxSize()) {
@@ -92,9 +94,13 @@ class MainActivity : ComponentActivity() {
                         val room = open?.let { m.rooms[it] }
                         val share = accounts.share
                         when {
+                            accounts.showSettings -> {
+                                BackHandler { accounts.showSettings = false }
+                                SettingsScreen(accounts) { accounts.showSettings = false }
+                            }
                             !m.loggedIn -> {
                                 BackHandler(accounts.list.size > 1) { accounts.remove(m) }
-                                Login(m)
+                                Login(m) { accounts.showSettings = true }
                             }
                             share != null -> ShareScreen(m, share) { accounts.share = null }
                             room != null -> { BackHandler { open = null }; Chat(m, room) { open = null } }
@@ -110,12 +116,17 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun Login(m: Matrix) {
+fun Login(m: Matrix, openSettings: () -> Unit) {
     var server by rememberSaveable { mutableStateOf("matrix.org") }
     var user by rememberSaveable { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), Arrangement.spacedBy(12.dp)) {
-        Text("Bei Funke anmelden", style = MaterialTheme.typography.headlineMedium)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Bei Funke anmelden", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+            IconButton(openSettings) {
+                Icon(Icons.Filled.Settings, contentDescription = "Einstellungen")
+            }
+        }
         OutlinedTextField(server, { server = it }, Modifier.fillMaxWidth(), label = { Text("Homeserver") }, singleLine = true)
         OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text("Benutzername") }, singleLine = true)
         OutlinedTextField(pass, { pass = it }, Modifier.fillMaxWidth(), label = { Text("Passwort") }, singleLine = true,
