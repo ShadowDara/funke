@@ -15,13 +15,13 @@ internal object Sessions {
     private val open = HashMap<String, Crypto>()
     private val mutex = Mutex()
 
-    suspend fun request(server: String, token: String?, method: String, path: String, body: JSONObject?): JSONObject =
+    suspend fun request(server: String, token: String?, method: String, path: String, body: JSONObject?, readTimeout: Int = 45000): JSONObject =
         withContext(Dispatchers.IO) {
             val c = URL("$server/_matrix/client" + if (path.startsWith("/")) path else "/v3/$path").openConnection() as HttpURLConnection
             try {
                 c.requestMethod = method
                 c.connectTimeout = 15000
-                c.readTimeout = 45000
+                c.readTimeout = readTimeout
                 token?.let { c.setRequestProperty("Authorization", "Bearer $it") }
                 if (body != null) {
                     c.doOutput = true

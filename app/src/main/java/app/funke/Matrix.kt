@@ -194,16 +194,48 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
         catch (e: Exception) { error = e.message }
     }
 
-    fun login(homeserver: String, user: String, password: String) = run {
-        server = "https://" + homeserver.trim().removePrefix("https://").trimEnd('/')
-        signIn(JSONObject()
-            .put("type", "m.login.password")
-            .put("identifier", JSONObject().put("type", "m.id.user").put("user", user.trim()))
-            .put("password", password))
+    var loggingIn by mutableStateOf(false); private set
+
+    private fun normalizeServer(input: String): String {
+        val s = input.trim().trimEnd('/')
+        return when {
+            s.startsWith("http://", ignoreCase = true) || s.startsWith("https://", ignoreCase = true) -> s
+            else -> "https://$s"
+        }
+    }
+
+    fun login(homeserver: String, user: String, password: String) {
+        if (loggingIn) return
+        val raw = homeserver.trim()
+        val hasScheme = raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)
+        if (raw.isEmpty() || user.isBlank() || password.isEmpty()) {
+            error = "Bitte Homeserver, Benutzername und Passwort ausfüllen."
+            return
+        }
+        server = normalizeServer(raw)
+        loggingIn = true
+        viewModelScope.launch {
+            try {
+                error = null
+                signIn(JSONObject()
+                    .put("type", "m.login.password")
+                    .put("identifier", JSONObject().put("type", "m.id.user").put("user", user.trim()))
+                    .put("password", password))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val hint = if (!hasScheme && (e is java.net.SocketTimeoutException || e is javax.net.ssl.SSLException || e is java.net.ConnectException))
+                    "\nTipp: Falls der Server nur HTTP nutzt (z. B. Port 8008), „http://“ voranstellen."
+                else ""
+                error = (e.message ?: e.javaClass.simpleName) + hint
+            } finally {
+                loggingIn = false
+            }
+        }
     }
 
     private suspend fun signIn(request: JSONObject) {
-        val res = call("POST", "login", request.put("initial_device_display_name", "Funke Android"))
+        val res = Sessions.request(server, null, "POST", "login", request.put("initial_device_display_name", "Funke Android"), readTimeout = 15000)
         me = res.getString("user_id")
         Vault.save(prefs, "token", res.getString("access_token"))
         token = res.getString("access_token")
@@ -256,7 +288,7 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
     }
 
     fun startSso(homeserver: String, open: (Uri) -> Unit) {
-        val url = "https://" + homeserver.trim().removePrefix("https://").trimEnd('/')
+        val url = normalizeServer(homeserver)
         val state = UUID.randomUUID().toString()
         prefs.edit().putString("sso", state).putString("sso_server", url).apply()
         open(Uri.parse("$url/_matrix/client/v3/login/sso/redirect?redirectUrl=" + Uri.encode("app.funke://sso?state=$state")))

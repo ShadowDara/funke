@@ -120,11 +120,19 @@ fun Login(m: Matrix) {
         OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text("Benutzername") }, singleLine = true)
         OutlinedTextField(pass, { pass = it }, Modifier.fillMaxWidth(), label = { Text("Passwort") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation())
-        Button({ m.login(server, user, pass) }, Modifier.fillMaxWidth()) { Text("Anmelden") }
+        Button({ m.login(server, user, pass) }, Modifier.fillMaxWidth(), enabled = !m.loggingIn) {
+            if (m.loggingIn) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Wird angemeldet…")
+            } else {
+                Text("Anmelden")
+            }
+        }
         val context = LocalContext.current
         OutlinedButton({
             m.startSso(server) { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, it)) }
-        }, Modifier.fillMaxWidth()) { Text("Im Browser anmelden") }
+        }, Modifier.fillMaxWidth(), enabled = !m.loggingIn) { Text("Im Browser anmelden") }
         m.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
