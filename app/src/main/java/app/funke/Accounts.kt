@@ -101,6 +101,8 @@ class Accounts(app: Application) : AndroidViewModel(app) {
 @Composable
 fun AccountMenu(accounts: Accounts, verify: () -> Unit, importKeys: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    var devices by remember { mutableStateOf(false) }
+    if (devices) DevicesDialog(accounts.current) { devices = false }
     TextButton({ open = true }) { Text("Konten") }
     DropdownMenu(open, { open = false }) {
         accounts.list.filter { it.loggedIn }.forEach { a ->
@@ -117,6 +119,7 @@ fun AccountMenu(accounts: Accounts, verify: () -> Unit, importKeys: () -> Unit) 
         else found.forEach { app ->
             DropdownMenuItem({ Text("Push über ${app.substringAfterLast('.')}") }, { open = false; Push.register(context, app); push = true })
         }
+        DropdownMenuItem({ Text("Verknüpfte Geräte") }, { open = false; devices = true })
         DropdownMenuItem({ Text("Konto hinzufügen") }, { open = false; accounts.add() })
         DropdownMenuItem({ Text("Gerät verifizieren") }, { open = false; verify() })
         DropdownMenuItem({ Text("Per Emoji verifizieren") }, { open = false; accounts.current.verifyOwnDevice() })

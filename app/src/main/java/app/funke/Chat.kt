@@ -55,6 +55,7 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
     var report by remember { mutableStateOf<Msg?>(null) }
     var browsing by remember { mutableStateOf(false) }
     var readBy by remember { mutableStateOf<Msg?>(null) }
+    var reacted by remember { mutableStateOf<Msg?>(null) }
     var recording by remember(room.id) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -149,7 +150,13 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
                             }
                     }
                 }
-                if (!m.may(room.id, "send", 0)) Text("Nur Admins können hier schreiben", Modifier.fillMaxWidth().padding(8.dp))
+                if (room.successor.isNotEmpty()) {
+                    val next = room.successor.substringBefore('?')
+                    Text("Diese Gruppe wurde aktualisiert.", Modifier.fillMaxWidth().padding(8.dp))
+                    if (m.rooms[next]?.invite == false) Text("Die neue Gruppe findest du in der Chatliste.", Modifier.padding(horizontal = 8.dp))
+                    else TextButton({ m.join(room.successor) }) { Text("Neuer Gruppe beitreten") }
+                }
+                else if (!m.may(room.id, "send", 0)) Text("Nur Admins können hier schreiben", Modifier.fillMaxWidth().padding(8.dp))
                 else Row(verticalAlignment = Alignment.Bottom) {
                     if (!recording) TextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text("Nachricht") },
                         trailingIcon = { if (thread == null) Row {
@@ -240,7 +247,7 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
                                 Box(Modifier.size(160.dp)) { Picture(m, msg.url, {}) { selected = msg } }
                             else if (msg.url.isNotEmpty()) {
                                 if (!media) TextButton({ wanted = msg.url; saver.launch(msg.body) }) { Text("${msg.body} speichern") }
-                            } else Text(rich(if (msg.ref.isEmpty()) msg.body else
+                            } else Text(rich((if (msg.type == "m.emote") "* ${m.name(msg.sender)} " else "") + if (msg.ref.isEmpty()) msg.body else
                                 msg.body.lines().dropWhile { it.startsWith("> ") }.joinToString("\n").trim(),
                                 MaterialTheme.colorScheme.primary))
                             if (msg.body.startsWith("👤 ")) Regex("matrix\\.to/#/(@\\S+)").find(msg.body)?.let { hit ->
@@ -249,7 +256,8 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
                             if (msg.type == "m.text" && !room.encrypted) LinkPreview(m, msg.body)
                             val answers = if (thread == null) everything.count { it.first.thread == msg.id } else 0
                             if (answers > 0) TextButton({ thread = msg.id; reply = null; edit = null }) { Text("🧵 $answers im Thread") }
-                            if (reactions.isNotEmpty()) Text(reactions.entries.joinToString("  ") { "${it.key} ${it.value}" })
+                            if (reactions.isNotEmpty()) Text(reactions.entries.joinToString("  ") { "${it.key} ${it.value}" },
+                                Modifier.clickable { reacted = msg })
                             val seen = if (mine) readers(room, msg, m.me) else 0
                             Row(Modifier.align(Alignment.End), Arrangement.spacedBy(4.dp)) {
                                 Text((if (msg.id in m.stars) "⭐ " else "") + time(msg.time), style = MaterialTheme.typography.labelSmall)
@@ -330,6 +338,7 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
             } },
             confirmButton = { TextButton({ readBy = null }) { Text("Schließen") } })
     }
+    reacted?.let { msg -> ReactionsDialog(m, room, msg.id) { reacted = null } }
     report?.let { msg ->
         var reason by remember { mutableStateOf("") }
         AlertDialog(onDismissRequest = { report = null }, title = { Text("Nachricht melden") },
@@ -340,6 +349,26 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
 }
 
 @Composable
+private fun ReactionsDialog(m: Matrix, room: Room, event: String, close: () -> Unit) {
+    val gone = room.msgs.filter { it.type == "redaction" }.map { it.ref }.toSet()
+    val list = room.msgs.filter { it.type == "reaction" && it.ref == event && it.id !in gone }
+        .distinctBy { it.sender to it.body }.sortedByDescending { it.sender == m.me }
+    AlertDialog(onDismissRequest = close, title = { Text("Reaktionen") },
+        text = {
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                if (list.isEmpty()) Text("Keine Reaktionen")
+                list.forEach {
+                    val own = it.sender == m.me
+                    Text("${it.body}  " + if (own) "Du · zum Entfernen tippen" else m.name(it.sender),
+                        Modifier.fillMaxWidth().clickable(enabled = own) { m.react(room.id, event, it.body); close() }
+                            .padding(vertical = 10.dp))
+                }
+            }
+        },
+        confirmButton = { TextButton(close) { Text("Schließen") } })
+}
+
+@Composable
 fun NewChat(m: Matrix, close: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var secure by remember { mutableStateOf(true) }
@@ -347,7 +376,9 @@ fun NewChat(m: Matrix, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("Neuer Chat") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(input, { input = it }, label = { Text("Person, Raumname oder #adresse") }, singleLine = true)
+                OutlinedTextField(input, {
+                    input = if ("matrix.to/#/" in it) android.net.Uri.decode(it.substringAfter("matrix.to/#/").trim()) else it
+                }, label = { Text("Person, Raumname, #adresse oder Link") }, singleLine = true)
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(secure, { secure = it }); Text("Verschlüsselt") }
                 TextButton({ m.search(input) { found = it } }) { Text("Personen suchen") }
                 found.forEach { (id, name) -> TextButton({ m.create("", id, secure); close() }) { Text("$name $id") } }

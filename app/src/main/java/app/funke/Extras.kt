@@ -52,12 +52,12 @@ fun parsePoll(content: JSONObject): JSONObject? {
             .map { JSONArray(listOf(it.optString("id").ifEmpty { it.optString("m.id") }, text(it))) }))
 }
 
-fun Matrix.createPoll(room: String, question: String, answers: List<String>) = run {
+fun Matrix.createPoll(room: String, question: String, answers: List<String>, multiple: Boolean = false) = run {
     val list = JSONArray(answers.mapIndexed { i, a -> JSONObject().put("id", "a$i").put("org.matrix.msc1767.text", a) })
     val fallback = question + answers.mapIndexed { i, a -> "\n${i + 1}. $a" }.joinToString("")
     queue(room, "📊 $question", JSONObject().put("org.matrix.msc1767.text", fallback).put("$POLL.start", JSONObject()
         .put("question", JSONObject().put("org.matrix.msc1767.text", question))
-        .put("kind", "$POLL.disclosed").put("max_selections", 1).put("answers", list)), "$POLL.start")
+        .put("kind", "$POLL.disclosed").put("max_selections", if (multiple) answers.size else 1).put("answers", list)), "$POLL.start")
 }
 
 private fun reference(id: String) = JSONObject().put("rel_type", "m.reference").put("event_id", id)
@@ -69,25 +69,32 @@ fun PollView(m: Matrix, room: Room, msg: Msg) {
     val gone = room.msgs.filter { it.type == "redaction" }.map { it.ref }.toSet()
     val end = related.firstOrNull { it.type == "pollend" && it.sender == msg.sender }?.time
     val votes = related.filter { it.type == "vote" && it.id !in gone && (end == null || it.time <= end) }
-        .sortedBy { it.time }.associate { it.sender to it.body.split(",").first() }
+        .sortedBy { it.time }.associate { it.sender to it.body.split(",") }
     val answers = poll.getJSONArray("a")
+    val ids = (0 until answers.length()).map { answers.getJSONArray(it).getString(0) }
+    val max = poll.optInt("max", 1).coerceAtLeast(1)
+    // Nur die je Person letzte Stimme zählt; zurückgezogene Stimmen fallen heraus.
+    val chosen = votes.mapValues { (_, v) -> v.filter { it in ids }.distinct().take(max) }.filterValues { it.isNotEmpty() }
     Column {
         Text("📊 " + poll.getString("q"), style = MaterialTheme.typography.titleMedium)
+        if (max > 1) Text("Mehrere Antworten möglich", style = MaterialTheme.typography.labelSmall)
         for (i in 0 until answers.length()) {
-            val id = answers.getJSONArray(i).getString(0)
-            val count = votes.values.count { it == id }
+            val id = ids[i]
+            val count = chosen.values.count { id in it }
+            val mine = chosen[m.me].orEmpty()
             Row(Modifier.fillMaxWidth().clickable(enabled = end == null) {
                 val stable = poll.optBoolean("stable")
                 val c = JSONObject().put("m.relates_to", reference(msg.id))
-                if (stable) c.put("m.selections", JSONArray().put(id))
-                else c.put("$POLL.response", JSONObject().put("answers", JSONArray().put(id)))
+                val next = JSONArray(if (max == 1) listOf(id) else if (id in mine) mine - id else (mine + id).takeLast(max))
+                if (stable) c.put("m.selections", next)
+                else c.put("$POLL.response", JSONObject().put("answers", next))
                 m.run { m.post(room.id, c, if (stable) "m.poll.response" else "$POLL.response") }
             }, verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(votes[m.me] == id, null)
+                if (max > 1) Checkbox(id in mine, null) else RadioButton(id in mine, null)
                 Text(answers.getJSONArray(i).getString(1), Modifier.weight(1f).padding(8.dp))
                 Text("$count")
             }
-            LinearProgressIndicator({ if (votes.isEmpty()) 0f else count.toFloat() / votes.size }, Modifier.fillMaxWidth())
+            LinearProgressIndicator({ if (chosen.isEmpty()) 0f else count.toFloat() / chosen.size }, Modifier.fillMaxWidth())
         }
         if (end != null) Text("Beendet", style = MaterialTheme.typography.labelSmall)
         else if (msg.sender == m.me) TextButton({
@@ -103,6 +110,7 @@ fun PollView(m: Matrix, room: Room, msg: Msg) {
 private fun PollDialog(m: Matrix, room: String, close: () -> Unit) {
     var question by remember { mutableStateOf("") }
     var answers by remember { mutableStateOf(listOf("", "")) }
+    var multiple by remember { mutableStateOf(false) }
     val filled = answers.map { it.trim() }.filter { it.isNotEmpty() }
     AlertDialog(onDismissRequest = close, title = { Text("Neue Umfrage") },
         text = {
@@ -112,9 +120,12 @@ private fun PollDialog(m: Matrix, room: String, close: () -> Unit) {
                     OutlinedTextField(a, { v -> answers = answers.toMutableList().also { it[i] = v } }, label = { Text("Antwort ${i + 1}") })
                 }
                 if (answers.size < 10) TextButton({ answers = answers + "" }) { Text("Antwort hinzufügen") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(multiple, { multiple = it }); Text("Mehrere Antworten erlauben")
+                }
             }
         },
-        confirmButton = { TextButton({ m.createPoll(room, question.trim(), filled); close() },
+        confirmButton = { TextButton({ m.createPoll(room, question.trim(), filled, multiple); close() },
             enabled = question.isNotBlank() && filled.size >= 2) { Text("Senden") } },
         dismissButton = { TextButton(close) { Text("Abbrechen") } })
 }
