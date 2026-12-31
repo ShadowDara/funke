@@ -34,6 +34,26 @@ fun SettingsScreen(accounts: Accounts, close: () -> Unit) {
     val distributors = remember { Push.distributors(context) }
     var receipts by remember { mutableStateOf(Privacy.on(context, "receipts")) }
     var presence by remember { mutableStateOf(Privacy.on(context, "presence")) }
+    var archive by remember { mutableStateOf(Privacy.archive(context)) }
+    var deleting by remember { mutableStateOf(false) }
+    fun switchArchive(on: Boolean) {
+        archive = on
+        Privacy.set(context, "archive", on)
+        accounts.list.filter { it.loggedIn }.forEach { it.setArchive(on) }
+    }
+    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Gespeicherte Nachrichten löschen?") },
+        text = { Text("Die lokale Kopie aller angemeldeten Konten wird endgültig entfernt, auch die verlassener Chats. " +
+            "Das Speichern wird ausgeschaltet.") },
+        confirmButton = { TextButton({
+            deleting = false
+            archive = false
+            Privacy.set(context, "archive", false)
+            accounts.list.filter { it.loggedIn }.forEach { account ->
+                account.closeArchive(true)
+                account.rooms.values.filter { it.left }.map { it.id }.forEach { account.deleteChat(it) }
+            }
+        }) { Text("Löschen") } },
+        dismissButton = { TextButton({ deleting = false }) { Text("Abbrechen") } })
 
     Scaffold(
         topBar = {
@@ -227,6 +247,27 @@ fun SettingsScreen(accounts: Accounts, close: () -> Unit) {
                         Text("UnifiedPush über ${app.substringAfterLast('.')} aktivieren")
                     }
                 }
+            }
+
+            HorizontalDivider()
+
+            SectionTitle("Speicher")
+            SettingsToggle(
+                title = "Alle Nachrichten lokal speichern",
+                subtitle = "Lädt den gesamten Verlauf verschlüsselt auf dieses Gerät, für Suche und Lesen ohne Netz. " +
+                    "Ausschalten behält Gespeichertes. Fotos und Dateien sind nicht enthalten.",
+                checked = archive,
+                onChange = { switchArchive(it) }
+            )
+            if (archive) accounts.list.filter { it.loggedIn }.forEach {
+                Text("${it.me}: ${it.archiveStatus.ifEmpty { "wird vorbereitet" }}", style = MaterialTheme.typography.bodySmall)
+            }
+            if (archive) Text("Geladen wird, solange Funke läuft. Ältere verschlüsselte Nachrichten brauchen den " +
+                "Wiederherstellungsschlüssel (Konten → Gerät verifizieren).",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            if (accounts.list.any { it.archive != null }) TextButton({ deleting = true }) {
+                Text("Gespeicherte Nachrichten löschen", color = MaterialTheme.colorScheme.error)
             }
 
             HorizontalDivider()

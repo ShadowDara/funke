@@ -15,7 +15,7 @@ object Store {
             }
             // Wurde gekürzt, passt die alte Verlaufsposition nicht mehr.
             list.put(JSONObject().put("id", r.id).put("name", r.name).put("unread", r.unread)
-                .put("reads", JSONObject(r.reads)).put("tags", JSONArray(r.tags.toList())).put("pinned", JSONArray(r.pinned)).put("encrypted", r.encrypted).put("invite", r.invite).put("space", r.space).put("status", r.status)
+                .put("reads", JSONObject(r.reads)).put("tags", JSONArray(r.tags.toList())).put("pinned", JSONArray(r.pinned)).put("encrypted", r.encrypted).put("invite", r.invite).put("space", r.space).put("status", r.status).put("successor", r.successor).put("left", r.left)
                 .put("prev", if (r.msgs.size <= 100) r.prev else null).put("msgs", msgs))
         }
         val tmp = File(file.path + ".tmp")
@@ -39,7 +39,7 @@ object Store {
             Room(r.getString("id"), r.getString("name"), msgs, r.getInt("unread"), r.getBoolean("encrypted"),
                 r.getBoolean("invite"), r.optString("prev").ifEmpty { null },
                 r.optJSONObject("reads")?.let { o -> o.keys().asSequence().associateWith { o.getString(it) } } ?: emptyMap(),
-                strings(r, "tags").toSet(), strings(r, "pinned"), r.optBoolean("space"), r.optString("status"))
+                strings(r, "tags").toSet(), strings(r, "pinned"), r.optBoolean("space"), r.optString("status"), r.optString("successor"), r.optBoolean("left"))
         }
     }.getOrNull()
 }

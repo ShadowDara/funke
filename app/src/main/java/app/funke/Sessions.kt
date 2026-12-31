@@ -11,6 +11,9 @@ import java.net.URL
 import java.util.UUID
 
 /** HTTP und Verschlüsselung, die auch ohne geöffnete Oberfläche funktionieren. */
+/** Behält die Antwort, etwa für die Sitzungskennung einer erneuten Anmeldung. */
+internal class ApiError(message: String, val reply: JSONObject) : IllegalStateException(message)
+
 internal object Sessions {
     private val open = HashMap<String, Crypto>()
     private val mutex = Mutex()
@@ -30,7 +33,10 @@ internal object Sessions {
                 }
                 val ok = c.responseCode in 200..299
                 val text = (if (ok) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
-                if (!ok) error(runCatching { JSONObject(text).getString("error") }.getOrDefault("HTTP ${c.responseCode}"))
+                if (!ok) {
+                    val reply = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
+                    throw ApiError(reply.optString("error").ifEmpty { "HTTP ${c.responseCode}" }, reply)
+                }
                 JSONObject(text)
             } finally { c.disconnect() }
         }

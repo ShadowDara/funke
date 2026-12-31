@@ -16,7 +16,8 @@ data class Msg(val id: String, val sender: String, val body: String, val time: L
 data class Room(val id: String, val name: String = "", val msgs: List<Msg> = emptyList(), val unread: Int = 0,
     val encrypted: Boolean = false, val invite: Boolean = false, val prev: String? = null,
     val reads: Map<String, String> = emptyMap(),
-    val tags: Set<String> = emptySet(), val pinned: List<String> = emptyList(), val space: Boolean = false, val status: String = "") {
+    val tags: Set<String> = emptySet(), val pinned: List<String> = emptyList(), val space: Boolean = false, val status: String = "",
+    val successor: String = "", val left: Boolean = false) { // Nachfolgeraum als "!id?via=server"
     val title get() = name.ifBlank { "Chat" }
 }
 
@@ -49,6 +50,18 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
     var ignored by mutableStateOf(prefs.getStringSet("ignored", emptySet())!!.toSet()); private set
     fun saveIgnored(users: Set<String>) { ignored = users; prefs.edit().putStringSet("ignored", users).apply() }
     fun persistOutbox() = saveOutbox(outboxFile, outbox.toList())
+
+    internal val session get() = prefs
+    var archive by mutableStateOf<Archive?>(null); internal set
+    var archiveStatus by mutableStateOf(""); internal set
+    internal var archiveJob: Job? = null
+    internal val archiveQueue = mutableListOf<Pair<String, List<Msg>>>()
+    internal val archiveGaps = mutableListOf<Pair<String, String>>()
+
+    var direct by mutableStateOf(prefs.getStringSet("direct", emptySet())!!.toSet()); private set
+    fun saveDirect(rooms: Set<String>) { direct = rooms; prefs.edit().putStringSet("direct", rooms).apply() }
+    /** Weder als Direktchat vermerkt noch ein namenloser Raum zu zweit. */
+    fun isGroup(id: String) = id !in direct && id !in titles
 
     val profiles = mutableStateMapOf<String, Pair<String, String>>() // Kennung -> (Name, Bild)
     val avatars = mutableStateMapOf<String, String>()
@@ -245,9 +258,10 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
         Notify.start(getApplication())
     }
 
-    fun logout() = run {
+    fun logout(deleteArchive: Boolean = false) = run {
         syncJob?.cancel()
         sending?.cancel()
+        closeArchive(deleteArchive)
         outbox.clear()
         outboxFile.delete()
         java.io.File(getApplication<Application>().filesDir, "outbox$slot").deleteRecursively()
@@ -259,6 +273,7 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
         muted = emptySet()
         stars = emptySet()
         scheduled = emptyList()
+        direct = emptySet()
         Sessions.close(slot)
         Notes.cancelAll(getApplication(), slot)
         crypto = null
@@ -321,6 +336,7 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
         pump()
         Push.register(getApplication())
         Expiry.schedule(getApplication())
+        startArchive()
         syncJob = viewModelScope.launch {
             // Läuft mit dem Sync und endet mit ihm.
             launch {
@@ -330,7 +346,8 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
                 }
             }
             val saved = withContext(Dispatchers.IO) { Store.load(cache) }
-            saved?.second?.forEach { rooms[it.id] = it }
+            // Inzwischen gelöschte verlassene Chats nicht wieder anzeigen.
+            saved?.second?.filter { !it.left || archive?.oldest(it.id) != null }?.forEach { rooms[it.id] = it }
             var since: String? = saved?.first
             val filter = Uri.encode("""{"room":{"timeline":{"limit":30},"state":{"lazy_load_members":true}}}""")
             while (isActive) {
@@ -343,6 +360,7 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
                     ensureActive()
                     apply(res)
                     retryDecryption()
+                    flushArchive() // vor dem Merken der Sync-Position
                     val next = res.getString("next_batch")
                     since = next
                     if (res.has("rooms")) {
@@ -367,7 +385,7 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
             for (i in 0 until events.length()) events.getJSONObject(i).let { globalData(it.optString("type"), it.getJSONObject("content")) }
         }
         val all = res.optJSONObject("rooms") ?: return
-        all.optJSONObject("leave")?.keys()?.forEach { rooms.remove(it) }
+        all.optJSONObject("leave")?.keys()?.forEach { dropRoom(it) }
         all.optJSONObject("invite")?.let { inv ->
             for (id in inv.keys()) {
                 var name = "Einladung"
@@ -389,11 +407,14 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
         for (id in joined.keys()) {
             val j = joined.getJSONObject(id)
             val known = rooms[id]?.takeUnless { it.invite }
-            var room = known ?: Room(id)
+            var room = known?.copy(left = false) ?: Room(id)
             val timeline = j.optJSONObject("timeline")
             val gap = known == null || timeline?.optBoolean("limited") == true
             if (gap) room = room.copy(msgs = emptyList(), prev = timeline?.optString("prev_batch")?.ifEmpty { null })
             val msgs = room.msgs.toMutableList()
+            val added = mutableListOf<Msg>()
+            if (archive != null && known != null && timeline?.optBoolean("limited") == true)
+                timeline.optString("prev_batch").takeIf { it.isNotEmpty() }?.let { archiveGaps += id to it }
             for (section in listOf("state", "timeline")) {
                 val events = j.optJSONObject(section)?.optJSONArray("events") ?: continue
                 for (i in 0 until events.length()) {
@@ -404,6 +425,10 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
                     if (type == "m.room.create" && e.getJSONObject("content").optString("type") == "app.funke.status")
                         room = room.copy(status = e.optString("sender"))
                     if (type == Expiry.TYPE) Expiry.set(getApplication(), slot, id, e.getJSONObject("content"))
+                    if (type == "m.room.tombstone" && e.has("state_key")) {
+                        val next = e.getJSONObject("content").optString("replacement_room")
+                        if (next.isNotEmpty()) room = room.copy(successor = "$next?via=${e.optString("sender").substringAfter(':')}")
+                    }
                     if (type == "m.room.pinned_events") {
                         val ids = e.getJSONObject("content").optJSONArray("pinned")
                         room = room.copy(pinned = (0 until (ids?.length() ?: 0)).map { ids!!.getString(it) })
@@ -411,7 +436,7 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
                     if (type == "m.room.name") room = room.copy(name = e.getJSONObject("content").optString("name"))
                     if (type == "m.room.encryption" || type == "m.room.encrypted") room = room.copy(encrypted = true)
                     if (section == "timeline") { track(e, id); Calls.handle(getApplication(), this, e, id) }
-                    parse(e, id)?.let { msgs += it }
+                    parse(e, id)?.let { msgs += it; added += it }
                 }
             }
             val heroes = j.optJSONObject("summary")?.optJSONArray("m.heroes")
@@ -442,10 +467,14 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
             }
             val unread = j.optJSONObject("unread_notifications")?.optInt("notification_count", room.unread) ?: room.unread
             rooms[id] = room.copy(msgs = msgs.distinctBy { it.id }, unread = unread)
+            if (archive != null && room.status.isEmpty()) {
+                val keep = if (Privacy.archive(getApplication())) added else added.filter { it.type == "redaction" }
+                if (keep.isNotEmpty()) archiveQueue += id to keep
+            }
         }
     }
 
-    private fun parse(e: JSONObject, room: String): Msg? {
+    internal fun parse(e: JSONObject, room: String): Msg? {
         val encrypted = e.optString("type") == "m.room.encrypted"
         val clear = if (encrypted) crypto?.decrypt(e, room) else e
         val c = (clear ?: e).optJSONObject("content") ?: return null
@@ -503,23 +532,37 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
     private fun retryDecryption() {
         for ((id, r) in rooms.toMap()) {
             if (r.msgs.none { it.raw.isNotEmpty() }) continue
-            rooms[id] = r.copy(msgs = r.msgs.map { if (it.raw.isEmpty()) it else parse(JSONObject(it.raw), id) ?: it })
+            val msgs = r.msgs.map { if (it.raw.isEmpty()) it else parse(JSONObject(it.raw), id) ?: it }
+            rooms[id] = r.copy(msgs = msgs)
+            if (archive != null && Privacy.archive(getApplication())) msgs.filter { it.raw.isEmpty() }.filter { new -> r.msgs.any { it.id == new.id && it.raw.isNotEmpty() } }
+                .takeIf { it.isNotEmpty() }?.let { archiveQueue += id to it }
         }
     }
 
-    fun older(id: String) = run {
-        val from = rooms[id]?.prev ?: return@run
-        val res = call("GET", "rooms/${Uri.encode(id)}/messages?dir=b&limit=30&from=${Uri.encode(from)}")
+    fun older(id: String) = run { loadOlder(id) }
+
+    suspend fun loadOlder(id: String, limit: Int = 30) {
+        // Zuerst aus dem Speicher: schneller und auch ohne Netz.
+        archive?.let { store ->
+            val first = rooms[id]?.msgs?.minOfOrNull { it.time } ?: Long.MAX_VALUE
+            val stored = withContext(Dispatchers.IO) { store.read(id).filter { it.time < first }.takeLast(limit) }
+            if (stored.isNotEmpty()) {
+                rooms[id]?.let { r -> rooms[id] = r.copy(msgs = (stored + r.msgs).distinctBy { it.id }) }
+                return
+            }
+        }
+        val from = rooms[id]?.prev ?: return
+        val res = call("GET", "rooms/${Uri.encode(id)}/messages?dir=b&limit=$limit&from=${Uri.encode(from)}")
         val chunk = res.getJSONArray("chunk")
         val old = (chunk.length() - 1 downTo 0).mapNotNull { parse(chunk.getJSONObject(it), id) }
         rooms[id]?.let { r ->
-            rooms[id] = r.copy(msgs = (old + r.msgs).distinctBy { it.id }, prev = res.optString("end").ifEmpty { null })
+            rooms[id] = r.copy(msgs = (old + r.msgs).distinctBy { it.id }.sortedBy { it.time }, prev = res.optString("end").ifEmpty { null })
         }
     }
 
     fun leave(id: String) = run {
         call("POST", "rooms/${Uri.encode(id)}/leave", JSONObject())
-        rooms.remove(id)
+        dropRoom(id)
     }
 
     private fun http(path: String) = (URL("$server/_matrix/$path").openConnection() as HttpURLConnection).apply {

@@ -21,6 +21,10 @@ fun Matrix.roomData(room: String, type: String, content: JSONObject) {
 }
 
 fun Matrix.globalData(type: String, content: JSONObject) {
+    if (type == "m.direct") saveDirect(content.keys().asSequence().flatMap { user ->
+        val list = content.optJSONArray(user)
+        (0 until (list?.length() ?: 0)).map { list!!.getString(it) }
+    }.toSet())
     if (type == SETTINGS) listOf("receipts", "presence").forEach {
         if (content.has(it)) Privacy.set(getApplication(), it, content.getBoolean(it))
     }

@@ -18,6 +18,8 @@ object Privacy {
     private fun prefs(c: Context) = c.getSharedPreferences("privacy", 0)
     fun on(c: Context, key: String) = prefs(c).getBoolean(key, true)
     fun set(c: Context, key: String, value: Boolean) = prefs(c).edit().putBoolean(key, value).apply()
+    /** Anders als die übrigen Schalter ist dieser anfangs aus. */
+    fun archive(c: Context) = prefs(c).getBoolean("archive", false)
     fun receipt(c: Context) = if (on(c, "receipts")) "m.read" else "m.read.private"
 }
 

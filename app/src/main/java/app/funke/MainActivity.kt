@@ -88,8 +88,9 @@ class MainActivity : ComponentActivity() {
                     key(m.slot) {
                         if (m.loggedIn) VerificationDialog(m)
                         var open by rememberSaveable { mutableStateOf<String?>(null) }
+                        var start by remember { mutableStateOf<String?>(null) }
                         LaunchedEffect(accounts.target) {
-                            accounts.target?.takeIf { it.first == m.slot }?.let { open = it.second; accounts.target = null }
+                            accounts.target?.takeIf { it.first == m.slot }?.let { start = null; open = it.second; accounts.target = null }
                         }
                         val room = open?.let { m.rooms[it] }
                         val share = accounts.share
@@ -103,8 +104,8 @@ class MainActivity : ComponentActivity() {
                                 Login(m) { accounts.showSettings = true }
                             }
                             share != null -> ShareScreen(m, share) { accounts.share = null }
-                            room != null -> { BackHandler { open = null }; Chat(m, room) { open = null } }
-                            else -> ChatList(m, accounts) { open = it }
+                            room != null -> { BackHandler { start = null; open = null }; Chat(m, room, start) { start = null; open = null } }
+                            else -> ChatList(m, accounts) { id, event -> start = event; open = id }
                         }
                     }
                     Calls.active?.let { CallScreen(it) }
@@ -152,7 +153,7 @@ fun Login(m: Matrix, openSettings: () -> Unit) {
 fun time(t: Long): String = DateFormat.getTimeFormat(LocalContext.current).format(Date(t))
 
 @Composable
-fun ChatList(m: Matrix, accounts: Accounts, open: (String) -> Unit) {
+fun ChatList(m: Matrix, accounts: Accounts, open: (String, String?) -> Unit) {
     var keyFile by remember { mutableStateOf<android.net.Uri?>(null) }
     var password by remember { mutableStateOf("") }
     var recovery by remember { mutableStateOf<String?>(null) }
@@ -185,14 +186,15 @@ fun ChatList(m: Matrix, accounts: Accounts, open: (String) -> Unit) {
     if (status) StatusDialog(m) { status = false }
     if (discover) DiscoverDialog(m) { discover = false }
     val context = androidx.compose.ui.platform.LocalContext.current
-    if (spaces) SpacesDialog(m, open) { spaces = false }
+    if (spaces) SpacesDialog(m, { open(it, null) }) { spaces = false }
     var searching by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<String?>(null) }
     var archive by remember { mutableStateOf(false) }
     var starred by remember { mutableStateOf(false) }
+    var filter by rememberSaveable { mutableIntStateOf(0) }
     if (starred) PickDialog("Markierte Nachrichten", m.rooms.values.flatMap { r ->
-        visible(r.msgs).filter { it.first.id in m.stars }.map { r.id to "${r.title}: ${it.first.body}" }
-    }, { starred = false; open(it) }) { starred = false }
+        visible(r.msgs).filter { it.first.id in m.stars }.map { "${r.id} ${it.first.id}" to "${m.title(r)}: ${it.first.body}" }
+    }, { starred = false; open(it.substringBefore(' '), it.substringAfter(' ')) }) { starred = false }
     m.rooms[menu]?.let { r ->
         AlertDialog(onDismissRequest = { menu = null }, confirmButton = {}, title = { Text(r.title) }, text = {
             Column {
@@ -206,7 +208,7 @@ fun ChatList(m: Matrix, accounts: Accounts, open: (String) -> Unit) {
         })
     }
     BackHandler(archive) { archive = false }
-    if (searching) SearchDialog(m.rooms.values, open) { searching = false }
+    if (searching) SearchDialog(m, open) { searching = false }
     Scaffold(
         topBar = { TopAppBar({ Text("Funke", color = MaterialTheme.colorScheme.primary, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }, actions = { TextButton({ starred = true }) { Text("⭐") }; TextButton({ searching = true }) { Text("Suche") }; AccountMenu(accounts, { recovery = "" }) { picker.launch("*/*") } }) },
         floatingActionButton = { FloatingActionButton({ joining = true }, containerColor = MaterialTheme.colorScheme.primary) { Icon(Icons.Filled.Add, "Neuer Chat") } }
@@ -221,12 +223,26 @@ fun ChatList(m: Matrix, accounts: Accounts, open: (String) -> Unit) {
                     TextButton({ discover = true }) { Text("Entdecken") }
                 }
             }
-            items(m.rooms.values.filter { (ARCHIVED in it.tags) == archive && (!it.space || it.invite) && (it.status.isEmpty() || it.invite) }.sortedWith(
+            item {
+                Row(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp)) {
+                    listOf("Alle", "Ungelesen", "Gruppen").forEachIndexed { i, label ->
+                        FilterChip(filter == i, { filter = i }, { Text(label) })
+                    }
+                }
+            }
+            items(m.rooms.values.filter { (ARCHIVED in it.tags) == archive && (!it.space || it.invite) && (it.status.isEmpty() || it.invite) }
+                // Ersetzte Gruppen verschwinden, sobald man der neuen beigetreten ist.
+                .filter { it.successor.isEmpty() || m.rooms[it.successor.substringBefore('?')]?.invite != false }
+                .filter { it.invite || when (filter) {
+                    1 -> it.unread > 0 || it.id in m.marks
+                    2 -> m.isGroup(it.id)
+                    else -> true
+                } }.sortedWith(
                 compareByDescending<Room> { PINNED in it.tags }.thenByDescending { it.msgs.lastOrNull()?.time ?: 0L }),
                 key = { it.id }) { r ->
                 val last = r.msgs.lastOrNull { it.type !in hidden }
                 ListItem(
-                    headlineContent = { Text((if (PINNED in r.tags) "📌 " else "") + m.title(r) + (if (r.id in m.muted) " 🔇" else ""),
+                    headlineContent = { Text((if (r.left) "🚪 " else "") + (if (PINNED in r.tags) "📌 " else "") + m.title(r) + (if (r.id in m.muted) " 🔇" else ""),
                         maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {
                         if (r.invite) Row {
@@ -243,7 +259,7 @@ fun ChatList(m: Matrix, accounts: Accounts, open: (String) -> Unit) {
                             if (r.unread > 0 || r.id in m.marks) Badge(containerColor = MaterialTheme.colorScheme.primary) { Text(if (r.unread > 0) "${r.unread}" else " ") }
                         }
                     },
-                    modifier = Modifier.combinedClickable(enabled = !r.invite, onClick = { open(r.id) }, onLongClick = { menu = r.id })
+                    modifier = Modifier.combinedClickable(enabled = !r.invite, onClick = { open(r.id, null) }, onLongClick = { menu = r.id })
                 )
             }
         }

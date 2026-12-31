@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -27,7 +28,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 
 @Composable
-fun Chat(m: Matrix, room: Room, back: () -> Unit) {
+fun Chat(m: Matrix, room: Room, start: String? = null, back: () -> Unit) {
     var text by rememberSaveable(room.id) { mutableStateOf(m.drafts[room.id].orEmpty()) }
     var reply by remember { mutableStateOf<Msg?>(null) }
     var edit by remember { mutableStateOf<Msg?>(null) }
@@ -55,6 +56,7 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
     var report by remember { mutableStateOf<Msg?>(null) }
     var browsing by remember { mutableStateOf(false) }
     var readBy by remember { mutableStateOf<Msg?>(null) }
+    var reacted by remember { mutableStateOf<Msg?>(null) }
     var recording by remember(room.id) { mutableStateOf(false) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -63,14 +65,59 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
     val firstUnread = remember(room.id) {
         if (room.unread == 0) null else shown.map { it.first }.filter { it.sender != m.me }.takeLast(room.unread).firstOrNull()?.id
     }
-    val away by remember { derivedStateOf { list.firstVisibleItemIndex > 2 } }
-    fun jump(id: String) {
-        everything.firstOrNull { it.first.id == id }?.first?.let { target ->
-            if (shown.none { it.first.id == id }) { thread = target.thread.ifEmpty { null }; return }
+    // Liegt im Speicher noch Älteres als das Angezeigte?
+    val more by produceState(false, room.id, room.msgs.size, m.archive, m.archiveStatus) {
+        val first = room.msgs.minOfOrNull { it.time }
+        value = first != null && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            (m.archive?.oldest(room.id) ?: Long.MAX_VALUE) < first
         }
-        val i = shown.asReversed().indexOfFirst { it.first.id == id }
-        val before = pending.size + if (m.error != null) 1 else 0
-        if (i >= 0) scope.launch { list.animateScrollToItem(i + before) }
+    }
+    val away by remember { derivedStateOf { list.firstVisibleItemIndex > 2 } }
+    // Sprungziel: eine Nachricht oder ein Datum. Fehlt es noch, wird der Verlauf nachgeladen.
+    var goal by remember(room.id, start) { mutableStateOf(start) }
+    var date by remember(room.id) { mutableStateOf<Long?>(null) }
+    var pages by remember(room.id) { mutableIntStateOf(0) }
+    var notice by remember(room.id) { mutableStateOf("") }
+    fun jump(id: String) { goal = id; date = null; pages = 0; notice = "" }
+    var query by rememberSaveable(room.id) { mutableStateOf<String?>(null) }
+    var current by remember(room.id) { mutableStateOf("") }
+    val words = words(query.orEmpty())
+    val stored by produceState(emptyList<Msg>(), room.id, query, m.archive) {
+        val wanted = words(query.orEmpty())
+        value = if (wanted.isEmpty()) emptyList() else m.archived(room.id).filter { matches(searchable(it), wanted) }
+    }
+    val hits = if (words.isEmpty()) emptyList() else (everything.map { it.first } + stored)
+        .filter { matches(searchable(it), words) }.distinctBy { it.id }.sortedByDescending { it.time }
+    val position = hits.indexOfFirst { it.id == current }
+    fun show(i: Int) { hits.getOrNull(i)?.let { current = it.id; jump(it.id) } }
+    LaunchedEffect(query) { current = "" }
+    // Auch wenn die Treffer aus dem Speicher erst später eintreffen.
+    LaunchedEffect(query, hits.isNotEmpty()) { if (current.isEmpty()) show(0) }
+    BackHandler(query != null) { query = null }
+    LaunchedEffect(goal, date, thread, room.msgs.size, room.prev) {
+        val wanted = goal
+        val since = date
+        if (wanted == null && since == null) return@LaunchedEffect
+        // Beim Datum erst springen, wenn der geladene Verlauf weit genug zurückreicht.
+        val target = if (wanted != null) everything.firstOrNull { it.first.id == wanted }?.first
+            else if (room.prev == null || (everything.firstOrNull()?.first?.time ?: Long.MAX_VALUE) < since!!)
+                everything.firstOrNull { it.first.time >= since!! }?.first ?: everything.lastOrNull()?.first
+            else null
+        if (target != null) {
+            if (shown.none { it.first.id == target.id }) { thread = target.thread.ifEmpty { null }; return@LaunchedEffect }
+            val i = shown.asReversed().indexOfFirst { it.first.id == target.id }
+            list.scrollToItem(i + pending.size + if (m.error != null) 1 else 0)
+            goal = null; date = null; notice = ""
+        } else if (m.showFromArchive(room.id, wanted, since)) {
+            return@LaunchedEffect
+        } else if (room.prev != null && pages < 30) {
+            notice = "Älterer Verlauf wird geladen …"
+            try { pages++; m.loadOlder(room.id, 100) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { notice = "Verlauf konnte nicht geladen werden"; goal = null; date = null }
+        } else if (room.msgs.isNotEmpty()) {
+            notice = "Nachricht nicht gefunden"; goal = null; date = null
+        }
     }
     fun day(t: Long) = java.text.DateFormat.getDateInstance(java.text.DateFormat.LONG).format(java.util.Date(t))
     val permit = withCallPermission()
@@ -96,7 +143,7 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(room.id, room.msgs.lastOrNull()?.id) { Notes.cancel(context, m.slot, room.id) }
-    LaunchedEffect(room.msgs.lastOrNull()?.id) { room.msgs.lastOrNull()?.let { m.markRead(room.id, it.id) } }
+    LaunchedEffect(room.msgs.lastOrNull()?.id) { if (!room.left) room.msgs.lastOrNull()?.let { m.markRead(room.id, it.id) } }
     LaunchedEffect(text.isNotBlank()) {
         while (text.isNotBlank()) { m.setTyping(room.id, true); delay(8000) }
     }
@@ -105,8 +152,37 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
     Scaffold(
         containerColor = chatBackground,
         topBar = {
-            TopAppBar({
-                Row(verticalAlignment = Alignment.CenterVertically) { Avatar(m.title(room), m, m.avatars[room.id].orEmpty()); Column(Modifier.padding(start = 10.dp)) {
+            if (query != null) Surface {
+                Column(Modifier.statusBarsPadding().padding(horizontal = 8.dp)) {
+                    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+                    LaunchedEffect(Unit) { focus.requestFocus() }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ query = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Suche schließen") }
+                        TextField(query.orEmpty(), { query = it }, Modifier.weight(1f).focusRequester(focus),
+                            placeholder = { Text("Im Chat suchen") }, singleLine = true)
+                        // Hoch geht zu älteren Treffern, runter zu neueren.
+                        TextButton({ show(position + 1) }, enabled = position + 1 < hits.size) { Text("▲") }
+                        TextButton({ show(position - 1) }, enabled = position > 0) { Text("▼") }
+                    }
+                    if (words.isNotEmpty()) Text(if (hits.isEmpty()) (if (m.archive != null) "Keine Treffer" else "Keine Treffer im geladenen Verlauf")
+                        else "${position + 1} von ${hits.size}", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        val app = androidx.compose.ui.platform.LocalContext.current
+                        TextButton({
+                            val now = java.util.Calendar.getInstance()
+                            android.app.DatePickerDialog(app, { _, y, mo, d ->
+                                date = java.util.Calendar.getInstance().apply { clear(); set(y, mo, d) }.timeInMillis
+                                goal = null; pages = 0; notice = ""
+                            }, now.get(java.util.Calendar.YEAR), now.get(java.util.Calendar.MONTH), now.get(java.util.Calendar.DAY_OF_MONTH))
+                                .apply { datePicker.maxDate = now.timeInMillis }.show()
+                        }) { Text("📅 Datum") }
+                        TextButton({ browsing = true }) { Text("🖼 Medien") }
+                        if (room.prev != null && m.archive == null) TextButton({ m.run { m.loadOlder(room.id, 100) } }) { Text("Ältere durchsuchen") }
+                    }
+                }
+            }
+            else TopAppBar({
+                Row(Modifier.clickable { browsing = true }, verticalAlignment = Alignment.CenterVertically) { Avatar(m.title(room), m, m.avatars[room.id].orEmpty()); Column(Modifier.padding(start = 10.dp)) {
                     Text(if (thread == null) m.title(room) else "Thread", maxLines = 1)
                     val typing = m.typing[room.id].orEmpty()
                     if (expiry != null) Text("⏱ selbstlöschend", style = MaterialTheme.typography.labelSmall)
@@ -117,9 +193,9 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
             }, navigationIcon = { IconButton({ if (thread == null) back() else { thread = null; reply = null; edit = null } }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück") } },
                 actions = {
                     val app = androidx.compose.ui.platform.LocalContext.current
-                    TextButton({ permit(true) { Calls.start(app, m, room, true) } }) { Text("📹") }
-                    TextButton({ permit(false) { Calls.start(app, m, room, false) } }) { Text("📞") }
-                    TextButton({ browsing = true }) { Text("🔍") }
+                    if (!room.left) TextButton({ permit(true) { Calls.start(app, m, room, true) } }) { Text("📹") }
+                    if (!room.left) TextButton({ permit(false) { Calls.start(app, m, room, false) } }) { Text("📞") }
+                    TextButton({ query = "" }) { Text("🔍") }
                     TextButton({ info = true }) { Text("Info") } })
         },
         bottomBar = {
@@ -149,7 +225,22 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
                             }
                     }
                 }
-                if (!m.may(room.id, "send", 0)) Text("Nur Admins können hier schreiben", Modifier.fillMaxWidth().padding(8.dp))
+                if (room.left) {
+                    Text("Du bist nicht mehr in diesem Chat.", Modifier.fillMaxWidth().padding(8.dp))
+                    var sure by remember { mutableStateOf(false) }
+                    TextButton({ sure = true }) { Text("Chat löschen", color = MaterialTheme.colorScheme.error) }
+                    if (sure) AlertDialog(onDismissRequest = { sure = false }, title = { Text("Chat löschen?") },
+                        text = { Text("Die gespeicherten Nachrichten dieses Chats werden endgültig entfernt.") },
+                        confirmButton = { TextButton({ sure = false; back(); m.deleteChat(room.id) }) { Text("Löschen") } },
+                        dismissButton = { TextButton({ sure = false }) { Text("Abbrechen") } })
+                }
+                else if (room.successor.isNotEmpty()) {
+                    val next = room.successor.substringBefore('?')
+                    Text("Diese Gruppe wurde aktualisiert.", Modifier.fillMaxWidth().padding(8.dp))
+                    if (m.rooms[next]?.invite == false) Text("Die neue Gruppe findest du in der Chatliste.", Modifier.padding(horizontal = 8.dp))
+                    else TextButton({ m.join(room.successor) }) { Text("Neuer Gruppe beitreten") }
+                }
+                else if (!m.may(room.id, "send", 0)) Text("Nur Admins können hier schreiben", Modifier.fillMaxWidth().padding(8.dp))
                 else Row(verticalAlignment = Alignment.Bottom) {
                     if (!recording) TextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text("Nachricht") },
                         trailingIcon = { if (thread == null) Row {
@@ -212,7 +303,7 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
                         modifier = Modifier.widthIn(max = 300.dp).combinedClickable(
                             onClick = { if (marked.isNotEmpty()) marked = if (msg.id in marked) marked - msg.id else marked + msg.id },
                             onLongClick = { selected = msg }),
-                        color = if (msg.id in marked) MaterialTheme.colorScheme.tertiaryContainer
+                        color = if (msg.id in marked || (query != null && msg.id == current)) MaterialTheme.colorScheme.tertiaryContainer
                             else if (mine) MaterialTheme.colorScheme.primaryContainer else if (isAppDark) MaterialTheme.colorScheme.surfaceVariant
                             else MaterialTheme.colorScheme.surface) {
                         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
@@ -233,23 +324,25 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
                                 else FilledTonalButton(open) { Text("▶ Video abspielen") }
                             }
                             if (msg.type == "m.audio" && msg.url.isNotEmpty()) PlayButton(m, msg.url, msg.data)
-                            if (media && msg.data.isNotEmpty()) Text(rich(msg.data, MaterialTheme.colorScheme.primary))
+                            if (media && msg.data.isNotEmpty()) Text(highlight(rich(msg.data, MaterialTheme.colorScheme.primary), words,
+                                MaterialTheme.colorScheme.inversePrimary))
                             if (msg.type == "poll") PollView(m, room, msg)
                             else if (msg.type == "m.location") LocationView(msg)
                             else if (msg.type == "m.sticker" && msg.url.isNotEmpty())
                                 Box(Modifier.size(160.dp)) { Picture(m, msg.url, {}) { selected = msg } }
                             else if (msg.url.isNotEmpty()) {
                                 if (!media) TextButton({ wanted = msg.url; saver.launch(msg.body) }) { Text("${msg.body} speichern") }
-                            } else Text(rich(if (msg.ref.isEmpty()) msg.body else
+                            } else Text(highlight(rich((if (msg.type == "m.emote") "* ${m.name(msg.sender)} " else "") + if (msg.ref.isEmpty()) msg.body else
                                 msg.body.lines().dropWhile { it.startsWith("> ") }.joinToString("\n").trim(),
-                                MaterialTheme.colorScheme.primary))
+                                MaterialTheme.colorScheme.primary), words, MaterialTheme.colorScheme.inversePrimary))
                             if (msg.body.startsWith("👤 ")) Regex("matrix\\.to/#/(@\\S+)").find(msg.body)?.let { hit ->
                                 TextButton({ m.create("", hit.groupValues[1], true) }) { Text("Chat starten") }
                             }
                             if (msg.type == "m.text" && !room.encrypted) LinkPreview(m, msg.body)
                             val answers = if (thread == null) everything.count { it.first.thread == msg.id } else 0
                             if (answers > 0) TextButton({ thread = msg.id; reply = null; edit = null }) { Text("🧵 $answers im Thread") }
-                            if (reactions.isNotEmpty()) Text(reactions.entries.joinToString("  ") { "${it.key} ${it.value}" })
+                            if (reactions.isNotEmpty()) Text(reactions.entries.joinToString("  ") { "${it.key} ${it.value}" },
+                                Modifier.clickable { reacted = msg })
                             val seen = if (mine) readers(room, msg, m.me) else 0
                             Row(Modifier.align(Alignment.End), Arrangement.spacedBy(4.dp)) {
                                 Text((if (msg.id in m.stars) "⭐ " else "") + time(msg.time), style = MaterialTheme.typography.labelSmall)
@@ -262,8 +355,10 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
                 }
                 }
             }
-            if (room.prev != null) item { TextButton({ m.older(room.id) }, Modifier.fillMaxWidth()) { Text("Ältere Nachrichten laden") } }
+            if (room.prev != null || more) item { TextButton({ m.older(room.id) }, Modifier.fillMaxWidth()) { Text("Ältere Nachrichten laden") } }
         }
+        if (notice.isNotEmpty()) Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).clickable { goal = null; date = null; notice = "" },
+            shape = RoundedCornerShape(16.dp), shadowElevation = 2.dp) { Text("$notice  ✕", Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
         if (away) SmallFloatingActionButton({ scope.launch { list.animateScrollToItem(0) } }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
             Icon(Icons.Filled.KeyboardArrowDown, "Nach unten")
         }
@@ -313,13 +408,13 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
         }
     }
     if (forwarding) PickDialog("Weiterleiten an",
-        m.rooms.values.filter { !it.invite && !it.space && it.status.isEmpty() && (!room.encrypted || it.encrypted) }.map { it.id to it.title },
+        m.rooms.values.filter { !it.invite && !it.space && !it.left && it.status.isEmpty() && (!room.encrypted || it.encrypted) }.map { it.id to it.title },
         { m.forward(it, chosen); forwarding = false; marked = emptySet() }) { forwarding = false }
     if (pins) PickDialog("Angeheftet", room.pinned.map { id ->
         id to (shown.firstOrNull { it.first.id == id }?.first?.body ?: "Ältere Nachricht, erst Verlauf laden")
     }, { pins = false; selected = shown.firstOrNull { s -> s.first.id == it }?.first }) { pins = false }
     if (info) RoomInfo(m, room) { info = false }
-    if (browsing) ChatBrowser(m, room, { jump(it) }, { viewing = it; browsing = false },
+    if (browsing) ChatBrowser(m, room, { viewing = it; browsing = false },
         { wanted = it.url; saver.launch(it.body) }) { browsing = false }
     readBy?.let { msg ->
         val readers = readerIds(room, msg, m.me)
@@ -330,6 +425,7 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
             } },
             confirmButton = { TextButton({ readBy = null }) { Text("Schließen") } })
     }
+    reacted?.let { msg -> ReactionsDialog(m, room, msg.id) { reacted = null } }
     report?.let { msg ->
         var reason by remember { mutableStateOf("") }
         AlertDialog(onDismissRequest = { report = null }, title = { Text("Nachricht melden") },
@@ -340,6 +436,26 @@ fun Chat(m: Matrix, room: Room, back: () -> Unit) {
 }
 
 @Composable
+private fun ReactionsDialog(m: Matrix, room: Room, event: String, close: () -> Unit) {
+    val gone = room.msgs.filter { it.type == "redaction" }.map { it.ref }.toSet()
+    val list = room.msgs.filter { it.type == "reaction" && it.ref == event && it.id !in gone }
+        .distinctBy { it.sender to it.body }.sortedByDescending { it.sender == m.me }
+    AlertDialog(onDismissRequest = close, title = { Text("Reaktionen") },
+        text = {
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                if (list.isEmpty()) Text("Keine Reaktionen")
+                list.forEach {
+                    val own = it.sender == m.me
+                    Text("${it.body}  " + if (own) "Du · zum Entfernen tippen" else m.name(it.sender),
+                        Modifier.fillMaxWidth().clickable(enabled = own) { m.react(room.id, event, it.body); close() }
+                            .padding(vertical = 10.dp))
+                }
+            }
+        },
+        confirmButton = { TextButton(close) { Text("Schließen") } })
+}
+
+@Composable
 fun NewChat(m: Matrix, close: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var secure by remember { mutableStateOf(true) }
@@ -347,7 +463,9 @@ fun NewChat(m: Matrix, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("Neuer Chat") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(input, { input = it }, label = { Text("Person, Raumname oder #adresse") }, singleLine = true)
+                OutlinedTextField(input, {
+                    input = if ("matrix.to/#/" in it) android.net.Uri.decode(it.substringAfter("matrix.to/#/").trim()) else it
+                }, label = { Text("Person, Raumname, #adresse oder Link") }, singleLine = true)
                 Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(secure, { secure = it }); Text("Verschlüsselt") }
                 TextButton({ m.search(input) { found = it } }) { Text("Personen suchen") }
                 found.forEach { (id, name) -> TextButton({ m.create("", id, secure); close() }) { Text("$name $id") } }
