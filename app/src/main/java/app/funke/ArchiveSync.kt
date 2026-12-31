@@ -1,5 +1,7 @@
 package app.funke
 
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Base64
 import androidx.lifecycle.viewModelScope
@@ -101,6 +103,14 @@ suspend fun Matrix.flushArchive() {
     catch (e: Exception) { archiveStatus = "Speichern fehlgeschlagen: ${e.message}" }
 }
 
+/** WLAN ohne Datenlimit; ein Handy-Hotspot zählt damit als mobile Daten. */
+private fun Matrix.onWifi(): Boolean {
+    val manager = getApplication<android.app.Application>().getSystemService(ConnectivityManager::class.java)
+    val network = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+    return network.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+        network.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+}
+
 /** Holt den Verlauf aller Chats, reihum eine Seite je Chat, damit Neues überall zuerst da ist. */
 private suspend fun Matrix.fillArchive(store: Archive) {
     var lastCare = 0L
@@ -111,10 +121,13 @@ private suspend fun Matrix.fillArchive(store: Archive) {
         if (open.isEmpty()) { delay(2000); continue } // erster Sync läuft noch
         var left = 0
         var failed = ""
+        var waiting = false
         for (room in open) {
             try {
                 val task = withContext(Dispatchers.IO) { store.tasks(room).firstOrNull() } ?: continue
                 left++
+                // Vor jeder Seite prüfen, damit beim Verlassen des WLANs sofort Schluss ist.
+                if (!onWifi()) { waiting = true; continue }
                 archiveStatus = "Verlauf wird geladen …"
                 val from = if (task.token.isEmpty()) "" else "&from=${Uri.encode(task.token)}"
                 val res = call("GET", "rooms/${Uri.encode(room)}/messages?dir=b&limit=100$from")
@@ -138,6 +151,9 @@ private suspend fun Matrix.fillArchive(store: Archive) {
             val size = withContext(Dispatchers.IO) { store.bytes() }
             archiveStatus = "Vollständig gespeichert (${"%.1f".format(size / 1_000_000.0)} MB)"
             delay(15_000)
+        } else if (waiting) {
+            archiveStatus = "Wartet auf WLAN, noch $left Chats"
+            delay(10_000)
         } else archiveStatus = "Verlauf wird geladen, noch $left Chats" + if (failed.isEmpty()) "" else " · $failed"
     }
 }

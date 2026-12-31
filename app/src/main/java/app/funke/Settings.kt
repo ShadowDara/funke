@@ -254,7 +254,7 @@ fun SettingsScreen(accounts: Accounts, close: () -> Unit) {
             SectionTitle("Speicher")
             SettingsToggle(
                 title = "Alle Nachrichten lokal speichern",
-                subtitle = "Lädt den gesamten Verlauf verschlüsselt auf dieses Gerät, für Suche und Lesen ohne Netz. " +
+                subtitle = "Lädt den gesamten Verlauf nur im WLAN verschlüsselt auf dieses Gerät, für Suche und Lesen ohne Netz. " +
                     "Ausschalten behält Gespeichertes. Fotos und Dateien sind nicht enthalten.",
                 checked = archive,
                 onChange = { switchArchive(it) }
