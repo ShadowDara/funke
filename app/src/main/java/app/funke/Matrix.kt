@@ -16,8 +16,7 @@ data class Msg(val id: String, val sender: String, val body: String, val time: L
 data class Room(val id: String, val name: String = "", val msgs: List<Msg> = emptyList(), val unread: Int = 0,
     val encrypted: Boolean = false, val invite: Boolean = false, val prev: String? = null,
     val reads: Map<String, String> = emptyMap(),
-    val tags: Set<String> = emptySet(), val pinned: List<String> = emptyList(), val space: Boolean = false, val status: String = "",
-    val successor: String = "") { // Nachfolgeraum als "!id?via=server"
+    val tags: Set<String> = emptySet(), val pinned: List<String> = emptyList(), val space: Boolean = false, val status: String = "") {
     val title get() = name.ifBlank { "Chat" }
 }
 
@@ -50,11 +49,6 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
     var ignored by mutableStateOf(prefs.getStringSet("ignored", emptySet())!!.toSet()); private set
     fun saveIgnored(users: Set<String>) { ignored = users; prefs.edit().putStringSet("ignored", users).apply() }
     fun persistOutbox() = saveOutbox(outboxFile, outbox.toList())
-
-    var direct by mutableStateOf(prefs.getStringSet("direct", emptySet())!!.toSet()); private set
-    fun saveDirect(rooms: Set<String>) { direct = rooms; prefs.edit().putStringSet("direct", rooms).apply() }
-    /** Weder als Direktchat vermerkt noch ein namenloser Raum zu zweit. */
-    fun isGroup(id: String) = id !in direct && id !in titles
 
     val profiles = mutableStateMapOf<String, Pair<String, String>>() // Kennung -> (Name, Bild)
     val avatars = mutableStateMapOf<String, String>()
@@ -265,7 +259,6 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
         muted = emptySet()
         stars = emptySet()
         scheduled = emptyList()
-        direct = emptySet()
         Sessions.close(slot)
         Notes.cancelAll(getApplication(), slot)
         crypto = null
@@ -411,10 +404,6 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
                     if (type == "m.room.create" && e.getJSONObject("content").optString("type") == "app.funke.status")
                         room = room.copy(status = e.optString("sender"))
                     if (type == Expiry.TYPE) Expiry.set(getApplication(), slot, id, e.getJSONObject("content"))
-                    if (type == "m.room.tombstone" && e.has("state_key")) {
-                        val next = e.getJSONObject("content").optString("replacement_room")
-                        if (next.isNotEmpty()) room = room.copy(successor = "$next?via=${e.optString("sender").substringAfter(':')}")
-                    }
                     if (type == "m.room.pinned_events") {
                         val ids = e.getJSONObject("content").optJSONArray("pinned")
                         room = room.copy(pinned = (0 until (ids?.length() ?: 0)).map { ids!!.getString(it) })

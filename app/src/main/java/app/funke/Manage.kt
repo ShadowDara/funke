@@ -79,19 +79,12 @@ fun RoomInfo(m: Matrix, room: Room, close: () -> Unit) {
                 TextButton({ pick.launch("image/*") }) { Text("Gruppenbild ändern") }
                 people.forEach { person ->
                     val level = levels[person] ?: 0
-                    Text(m.name(person) + if (level >= 100) " · Admin" else if (level >= 50) " · Moderator" else "", Modifier.padding(top = 12.dp))
-                    Text(person, style = MaterialTheme.typography.bodySmall)
+                    Text(person + if (level >= 100) " · Admin" else "", Modifier.padding(top = 12.dp))
                     if (person != m.me) {
                         TextButton({ m.verifyPerson(room.id, person); close() }) { Text("Verifizieren") }
                         if (level < 100) TextButton({ confirm = "$person zum Admin machen? Das kannst du nicht zurücknehmen." to {
                             m.run { m.setLevel(room.id, person, 100); levels = levels + (person to 100) }
                         } }) { Text("Zum Admin machen") }
-                        if (level < 50) TextButton({ m.run { m.setLevel(room.id, person, 50); levels = levels + (person to 50) } }) {
-                            Text("Zum Moderator machen")
-                        }
-                        if (level in 50..99) TextButton({ m.run { m.setLevel(room.id, person, 0); levels = levels + (person to 0) } }) {
-                            Text("Moderatorrechte entziehen")
-                        }
                         TextButton({ confirm = "$person entfernen?" to {
                             m.run { m.call("POST", "${path(room.id)}/kick", JSONObject().put("user_id", person)); people = people - person }
                         } }) { Text("Entfernen") }

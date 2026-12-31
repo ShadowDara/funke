@@ -190,7 +190,6 @@ fun ChatList(m: Matrix, accounts: Accounts, open: (String) -> Unit) {
     var menu by remember { mutableStateOf<String?>(null) }
     var archive by remember { mutableStateOf(false) }
     var starred by remember { mutableStateOf(false) }
-    var filter by rememberSaveable { mutableIntStateOf(0) }
     if (starred) PickDialog("Markierte Nachrichten", m.rooms.values.flatMap { r ->
         visible(r.msgs).filter { it.first.id in m.stars }.map { r.id to "${r.title}: ${it.first.body}" }
     }, { starred = false; open(it) }) { starred = false }
@@ -222,21 +221,7 @@ fun ChatList(m: Matrix, accounts: Accounts, open: (String) -> Unit) {
                     TextButton({ discover = true }) { Text("Entdecken") }
                 }
             }
-            item {
-                Row(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp)) {
-                    listOf("Alle", "Ungelesen", "Gruppen").forEachIndexed { i, label ->
-                        FilterChip(filter == i, { filter = i }, { Text(label) })
-                    }
-                }
-            }
-            items(m.rooms.values.filter { (ARCHIVED in it.tags) == archive && (!it.space || it.invite) && (it.status.isEmpty() || it.invite) }
-                // Ersetzte Gruppen verschwinden, sobald man der neuen beigetreten ist.
-                .filter { it.successor.isEmpty() || m.rooms[it.successor.substringBefore('?')]?.invite != false }
-                .filter { it.invite || when (filter) {
-                    1 -> it.unread > 0 || it.id in m.marks
-                    2 -> m.isGroup(it.id)
-                    else -> true
-                } }.sortedWith(
+            items(m.rooms.values.filter { (ARCHIVED in it.tags) == archive && (!it.space || it.invite) && (it.status.isEmpty() || it.invite) }.sortedWith(
                 compareByDescending<Room> { PINNED in it.tags }.thenByDescending { it.msgs.lastOrNull()?.time ?: 0L }),
                 key = { it.id }) { r ->
                 val last = r.msgs.lastOrNull { it.type !in hidden }

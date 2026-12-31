@@ -43,19 +43,8 @@ fun Matrix.sendText(room: String, text: String, reply: String?, edit: String?, m
     queue(room, text, c)
 }
 
-/** Kennung der eigenen, noch gültigen Reaktion, sonst null. */
-fun ownReaction(all: List<Msg>, me: String, event: String, key: String): String? {
-    val gone = all.filter { it.type == "redaction" }.map { it.ref }.toSet()
-    return all.firstOrNull {
-        it.type == "reaction" && it.ref == event && it.sender == me && it.body == key && it.id !in gone
-    }?.id
-}
-
-/** Wie bei WhatsApp: dieselbe Reaktion noch einmal nimmt sie zurück. */
 fun Matrix.react(room: String, event: String, key: String) = run {
-    val own = ownReaction(rooms[room]?.msgs.orEmpty(), me, event, key)
-    if (own != null) call("PUT", "rooms/${Uri.encode(room)}/redact/${Uri.encode(own)}/${UUID.randomUUID()}", JSONObject())
-    else call("PUT", "rooms/${Uri.encode(room)}/send/m.reaction/${UUID.randomUUID()}",
+    call("PUT", "rooms/${Uri.encode(room)}/send/m.reaction/${UUID.randomUUID()}",
         JSONObject().put("m.relates_to", relation("m.annotation", event).put("key", key)))
 }
 
@@ -73,19 +62,7 @@ fun Matrix.create(name: String, user: String?, encrypted: Boolean) = run {
     else c.put("name", name)
     if (encrypted) c.put("initial_state", JSONArray().put(JSONObject().put("type", "m.room.encryption")
         .put("state_key", "").put("content", JSONObject().put("algorithm", "m.megolm.v1.aes-sha2"))))
-    val id = call("POST", "createRoom", c).getString("room_id")
-    if (user != null) addDirect(user, id)
-}
-
-private suspend fun Matrix.addDirect(user: String, room: String) {
-    val url = "user/${Uri.encode(me)}/account_data/m.direct"
-    val data = try { call("GET", url) } catch (e: IllegalStateException) {
-        // Nur "nicht vorhanden" darf leer ergeben, sonst würde die Liste überschrieben.
-        if (e.message?.contains("not found", true) == true) JSONObject() else throw e
-    }
-    val list = data.optJSONArray(user) ?: JSONArray()
-    call("PUT", url, data.put(user, list.put(room)))
-    saveDirect(direct + room)
+    call("POST", "createRoom", c)
 }
 
 fun Matrix.search(term: String, result: (List<Pair<String, String>>) -> Unit) = run {
