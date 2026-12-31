@@ -20,15 +20,16 @@ private fun Matrix.archiveDir() = File(getApplication<android.app.Application>()
 private fun Matrix.openArchive(): Archive? {
     val prefs = getApplication<android.app.Application>().getSharedPreferences("archive", 0)
     val name = archiveName()
-    val saved = Vault.load(prefs, name) ?: run {
+    var saved = Vault.load(prefs, name)
+    if (saved == null) {
         // Einen vorhandenen, gerade nicht lesbaren Schlüssel nie überschreiben.
         if (prefs.contains("v_$name")) {
             archiveStatus = "Der Schlüssel des Speichers ist nicht lesbar"
             return null
         }
-        val fresh: String = Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP)
+        val fresh = Base64.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP)
         Vault.save(prefs, name, fresh)
-        fresh
+        saved = fresh
     }
     return Archive(archiveDir(), Base64.decode(saved, Base64.NO_WRAP))
 }
