@@ -154,31 +154,10 @@ fun time(t: Long): String = DateFormat.getTimeFormat(LocalContext.current).forma
 
 @Composable
 fun ChatList(m: Matrix, accounts: Accounts, open: (String, String?) -> Unit) {
-    var keyFile by remember { mutableStateOf<android.net.Uri?>(null) }
-    var password by remember { mutableStateOf("") }
-    var recovery by remember { mutableStateOf<String?>(null) }
-    recovery?.let { value ->
-        AlertDialog(
-            onDismissRequest = { recovery = null },
-            title = { Text("Wiederherstellungsschlüssel") },
-            text = { OutlinedTextField(value, { recovery = it }) },
-            confirmButton = { TextButton({ m.recover(value); recovery = null }) { Text("Verifizieren") } }
-        )
-    }
     m.info?.let {
         AlertDialog(onDismissRequest = { m.info = null }, text = { Text(it) },
             confirmButton = { TextButton({ m.info = null }) { Text("OK") } })
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { keyFile = it }
-    keyFile?.let { file ->
-        AlertDialog(
-            onDismissRequest = { keyFile = null; password = "" },
-            title = { Text("Passwort der Schlüsseldatei") },
-            text = { OutlinedTextField(password, { password = it }, singleLine = true, visualTransformation = PasswordVisualTransformation()) },
-            confirmButton = { TextButton({ m.importKeys(file, password); keyFile = null; password = "" }) { Text("Importieren") } }
-        )
-    }
-    if (accounts.editProfile) ProfileDialog(m) { accounts.editProfile = false }
     var joining by remember { mutableStateOf(false) }
     var spaces by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(false) }
@@ -210,7 +189,7 @@ fun ChatList(m: Matrix, accounts: Accounts, open: (String, String?) -> Unit) {
     BackHandler(archive) { archive = false }
     if (searching) SearchDialog(m, open) { searching = false }
     Scaffold(
-        topBar = { TopAppBar({ Text("Funke", color = MaterialTheme.colorScheme.primary, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }, actions = { TextButton({ starred = true }) { Text("⭐") }; TextButton({ searching = true }) { Text("Suche") }; AccountMenu(accounts, { recovery = "" }) { picker.launch("*/*") } }) },
+        topBar = { TopAppBar({ Text("Funke", color = MaterialTheme.colorScheme.primary, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }, actions = { TextButton({ starred = true }) { Text("⭐") }; TextButton({ searching = true }) { Text("Suche") }; AccountMenu(accounts) }) },
         floatingActionButton = { FloatingActionButton({ joining = true }, containerColor = MaterialTheme.colorScheme.primary) { Icon(Icons.Filled.Add, "Neuer Chat") } }
     ) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {

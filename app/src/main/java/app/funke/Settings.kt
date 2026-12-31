@@ -3,6 +3,8 @@ package app.funke
 
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
@@ -75,6 +78,11 @@ fun SettingsScreen(accounts: Accounts, close: () -> Unit) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
+            if (accounts.current.loggedIn) {
+                AccountSettings(accounts, close)
+                HorizontalDivider()
+            }
+
             SectionTitle("Darstellung")
 
             // Live-Vorschau
@@ -276,7 +284,7 @@ fun SettingsScreen(accounts: Accounts, close: () -> Unit) {
                 Text("${it.me}: ${it.archiveStatus.ifEmpty { "wird vorbereitet" }}", style = MaterialTheme.typography.bodySmall)
             }
             if (archive) Text("Geladen wird, solange Funke läuft. Ältere verschlüsselte Nachrichten brauchen den " +
-                "Wiederherstellungsschlüssel (Konten → Gerät verifizieren).",
+                "Wiederherstellungsschlüssel (Einstellungen → Sicherheit → Gerät verifizieren).",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             if (accounts.list.any { it.archive != null }) TextButton({ deleting = true }) {
@@ -317,6 +325,70 @@ fun SettingsScreen(accounts: Accounts, close: () -> Unit) {
             )
         }
     }
+}
+
+@Composable
+private fun AccountSettings(accounts: Accounts, close: () -> Unit) {
+    val m = accounts.current
+    var profile by remember { mutableStateOf(false) }
+    var devices by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
+    var recovery by remember { mutableStateOf<String?>(null) }
+    var keyFile by remember { mutableStateOf<Uri?>(null) }
+    var password by remember { mutableStateOf("") }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { keyFile = it }
+
+    if (profile) ProfileDialog(m) { profile = false }
+    if (devices) DevicesDialog(m) { devices = false }
+    if (leaving) AlertDialog(onDismissRequest = { leaving = false }, title = { Text("Abmelden") },
+        text = { Text("Gespeicherte Nachrichten auf diesem Gerät behalten? Sie erscheinen wieder, " +
+            "wenn du dich mit demselben Konto anmeldest.") },
+        confirmButton = { TextButton({ leaving = false; close(); accounts.logout(m) }) { Text("Behalten") } },
+        dismissButton = { TextButton({ leaving = false; close(); accounts.logout(m, true) }) { Text("Löschen") } })
+    recovery?.let { value ->
+        AlertDialog(
+            onDismissRequest = { recovery = null },
+            title = { Text("Wiederherstellungsschlüssel") },
+            text = { OutlinedTextField(value, { recovery = it }) },
+            confirmButton = { TextButton({ m.recover(value); recovery = null }) { Text("Verifizieren") } }
+        )
+    }
+    keyFile?.let { file ->
+        AlertDialog(
+            onDismissRequest = { keyFile = null; password = "" },
+            title = { Text("Passwort der Schlüsseldatei") },
+            text = { OutlinedTextField(password, { password = it }, singleLine = true, visualTransformation = PasswordVisualTransformation()) },
+            confirmButton = { TextButton({ m.importKeys(file, password); keyFile = null; password = "" }) { Text("Importieren") } }
+        )
+    }
+    m.info?.let {
+        AlertDialog(onDismissRequest = { m.info = null }, text = { Text(it) },
+            confirmButton = { TextButton({ m.info = null }) { Text("OK") } })
+    }
+
+    SectionTitle("Konto")
+    Text(m.me, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    m.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Column {
+        SettingsItem("Profil bearbeiten") { profile = true }
+        SettingsItem("Verknüpfte Geräte") { devices = true }
+        SettingsItem("Abmelden", MaterialTheme.colorScheme.error) { leaving = true }
+    }
+
+    HorizontalDivider()
+
+    SectionTitle("Sicherheit")
+    Column {
+        SettingsItem("Gerät verifizieren") { recovery = "" }
+        SettingsItem("Per Emoji verifizieren") { m.verifyOwnDevice() }
+        SettingsItem("Schlüssel importieren") { picker.launch("*/*") }
+    }
+}
+
+@Composable
+private fun SettingsItem(title: String, color: Color = Color.Unspecified, click: () -> Unit) {
+    Text(title, Modifier.fillMaxWidth().clickable(onClick = click).padding(vertical = 12.dp),
+        color = color, style = MaterialTheme.typography.bodyLarge)
 }
 
 @Composable
