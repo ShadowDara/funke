@@ -53,6 +53,8 @@ fun Matrix.forward(target: String, messages: List<Msg>) = run {
             require(encrypted) { "Verschlüsselte Anhänge nur in verschlüsselte Räume weiterleiten" }
             c.put("file", JSONObject(msg.url))
         } else if (msg.url.isNotEmpty()) c.put("url", msg.url)
+        if (msg.type in textTypes && msg.data.isNotEmpty())
+            c.put("format", "org.matrix.custom.html").put("formatted_body", msg.data)
         if (msg.type == "m.location") c.put("geo_uri", msg.data)
         else if (msg.url.isNotEmpty() && msg.data.isNotEmpty()) c.put("body", msg.data).put("filename", msg.body)
         if (msg.type == "m.sticker") c.remove("msgtype")

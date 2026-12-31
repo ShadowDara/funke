@@ -13,6 +13,8 @@ import java.net.URL
 import java.util.UUID
 
 data class Msg(val id: String, val sender: String, val body: String, val time: Long, val type: String = "m.text", val url: String = "", val raw: String = "", val ref: String = "", val data: String = "", val thread: String = "")
+val textTypes = setOf("m.text", "m.notice", "m.emote")
+
 data class Room(val id: String, val name: String = "", val msgs: List<Msg> = emptyList(), val unread: Int = 0,
     val encrypted: Boolean = false, val invite: Boolean = false, val prev: String? = null,
     val reads: Map<String, String> = emptyMap(),
@@ -57,6 +59,7 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
     internal var archiveJob: Job? = null
     internal val archiveQueue = mutableListOf<Pair<String, List<Msg>>>()
     internal val archiveGaps = mutableListOf<Pair<String, String>>()
+    internal val photos = mutableListOf<Pair<String, String>>() // Raum und Verweis, noch zu laden
 
     var direct by mutableStateOf(prefs.getStringSet("direct", emptySet())!!.toSet()); private set
     fun saveDirect(rooms: Set<String>) { direct = rooms; prefs.edit().putStringSet("direct", rooms).apply() }
@@ -348,6 +351,7 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
             val saved = withContext(Dispatchers.IO) { Store.load(cache) }
             // Inzwischen gelöschte verlassene Chats nicht wieder anzeigen.
             saved?.second?.filter { !it.left || archive?.oldest(it.id) != null }?.forEach { rooms[it.id] = it }
+            restoreLeft()
             var since: String? = saved?.first
             val filter = Uri.encode("""{"room":{"timeline":{"limit":30},"state":{"lazy_load_members":true}}}""")
             while (isActive) {
@@ -408,6 +412,7 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
             val j = joined.getJSONObject(id)
             val known = rooms[id]?.takeUnless { it.invite }
             var room = known?.copy(left = false) ?: Room(id)
+            if (known == null || known.left) archive?.unmarkLeft(id)
             val timeline = j.optJSONObject("timeline")
             val gap = known == null || timeline?.optBoolean("limited") == true
             if (gap) room = room.copy(msgs = emptyList(), prev = timeline?.optString("prev_batch")?.ifEmpty { null })
@@ -523,6 +528,16 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
                 }
             }
         }
+        // Formatierter Text landet bei Textnachrichten in data; Anhänge nutzen das Feld anders.
+        val content = if (type == "edit") c.optJSONObject("m.new_content") else c
+        if (content != null && data.isEmpty() && (type == "edit" || type in textTypes) &&
+            content.optString("format") == "org.matrix.custom.html") {
+            val formatted = content.optString("formatted_body")
+            parseHtml(formatted)?.let {
+                data = formatted
+                if (it.hasSpoiler) body = it.masked()
+            }
+        }
         if (body.isEmpty()) return null
         return Msg(e.getString("event_id"), e.getString("sender"), body, e.optLong("origin_server_ts"), type,
             c.optString("url").ifEmpty { c.optJSONObject("file")?.toString() ?: "" },
@@ -572,6 +587,8 @@ class Matrix(app: Application, val slot: String) : AndroidViewModel(app) {
     }
 
     suspend fun download(ref: String): ByteArray = withContext(Dispatchers.IO) {
+        // Gespeicherte Fotos kommen vom Gerät, auch ohne Netz.
+        archive?.media(ref)?.let { return@withContext it }
         val file = if (ref.startsWith("{")) JSONObject(ref) else null
         val c = http("client/v1/media/download/" + (file?.getString("url") ?: ref).removePrefix("mxc://"))
         val bytes = try { c.inputStream.use { it.readBytes() } } finally { c.disconnect() }

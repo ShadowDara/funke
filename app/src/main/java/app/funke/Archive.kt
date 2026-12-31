@@ -29,27 +29,35 @@ class Archive(private val root: File, key: ByteArray) {
     private fun buckets(room: String): List<File> =
         dir(room).listFiles { f -> f.name.endsWith(".w") }.orEmpty().sortedBy { it.name.removeSuffix(".w").toLong() }
 
+    private fun seal(file: File, plain: ByteArray) {
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv)) }
+        file.parentFile!!.mkdirs()
+        val tmp = File(file.path + ".tmp")
+        tmp.writeBytes(iv + cipher.doFinal(plain))
+        check(tmp.renameTo(file)) { "Speichern fehlgeschlagen" }
+    }
+
+    private fun unseal(data: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 0, 12))
+        return cipher.doFinal(data, 12, data.size - 12)
+    }
+
     private fun write(file: File, strings: List<String>) {
         val plain = ByteArrayOutputStream()
         DataOutputStream(plain).use { out ->
             out.writeInt(strings.size)
             strings.forEach { val b = it.toByteArray(); out.writeInt(b.size); out.write(b) }
         }
-        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv)) }
-        file.parentFile!!.mkdirs()
-        val tmp = File(file.path + ".tmp")
-        tmp.writeBytes(iv + cipher.doFinal(plain.toByteArray()))
-        check(tmp.renameTo(file)) { "Speichern fehlgeschlagen" }
+        seal(file, plain.toByteArray())
     }
 
     private fun read(file: File): List<String> {
         if (!file.exists()) return emptyList()
         val data = file.readBytes()
         return runCatching {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, data, 0, 12))
-            val input = DataInputStream(ByteArrayInputStream(cipher.doFinal(data, 12, data.size - 12)))
+            val input = DataInputStream(ByteArrayInputStream(unseal(data)))
             List(input.readInt()) { String(ByteArray(input.readInt()).also { input.readFully(it) }) }
         }.getOrElse {
             file.renameTo(File(file.path + ".defekt-" + System.currentTimeMillis()))
@@ -112,7 +120,11 @@ class Archive(private val root: File, key: ByteArray) {
         for (file in buckets(room)) {
             val all = load(file)
             val kept = all.filterNot(which)
-            if (kept.size != all.size) save(file, kept)
+            if (kept.size != all.size) {
+                save(file, kept)
+                // Gelöschte und abgelaufene Fotos verschwinden mit ihrer Nachricht.
+                all.filter { which(it) && it.url.isNotEmpty() }.forEach { File(dir(room), mediaName(it.url)).delete() }
+            }
         }
     }
 
@@ -148,6 +160,39 @@ class Archive(private val root: File, key: ByteArray) {
     /** Löscht alles; danach nimmt diese Instanz nichts mehr an. */
     @Synchronized
     fun clear() { closed = true; root.deleteRecursively() }
+
+    private fun mediaName(ref: String) =
+        "m-" + MessageDigest.getInstance("SHA-256").digest(ref.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    @Synchronized
+    fun putMedia(room: String, ref: String, bytes: ByteArray) {
+        if (!closed) seal(File(dir(room), mediaName(ref)), bytes)
+    }
+
+    @Synchronized
+    fun media(ref: String): ByteArray? {
+        if (closed) return null
+        val name = mediaName(ref)
+        val file = root.listFiles().orEmpty().map { File(it, name) }.firstOrNull { it.exists() } ?: return null
+        return runCatching { unseal(file.readBytes()) }.getOrElse { file.delete(); null }
+    }
+
+    @Synchronized
+    fun hasMedia(room: String, ref: String) = File(dir(room), mediaName(ref)).exists()
+
+    /** Verlassene Chats merken, damit sie nach neuem Anmelden wieder in der Liste stehen. */
+    @Synchronized
+    fun markLeft(room: String, name: String) {
+        if (!closed) write(File(dir(room), "left"), listOf(room, name))
+    }
+
+    @Synchronized
+    fun unmarkLeft(room: String) { File(dir(room), "left").delete() }
+
+    @Synchronized
+    fun leftRooms(): List<Pair<String, String>> =
+        if (closed) emptyList() else root.listFiles().orEmpty().map { read(File(it, "left")) }
+            .filter { it.size == 2 }.map { it[0] to it[1] }
 
     fun bytes(): Long = root.walk().filter { it.isFile }.sumOf { it.length() }
 }

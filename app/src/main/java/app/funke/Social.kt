@@ -46,9 +46,10 @@ fun StatusDialog(m: Matrix, close: () -> Unit) {
     var creating by remember { mutableStateOf(false) }
     val all = m.rooms.values.filter { it.status.isNotEmpty() && !it.invite }
     val own = all.firstOrNull { it.status == m.me }
-    val photo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null && own != null) m.run { m.queueFile(own.id, uri, compress = true) }
-    }
+    var chosen by remember { mutableStateOf<android.net.Uri?>(null) }
+    val photo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { chosen = it }
+    val picked = chosen
+    if (picked != null && own != null) SendPreview(m, own.id, listOf(picked)) { chosen = null }
     AlertDialog(onDismissRequest = close, title = { Text("Status") },
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {

@@ -48,7 +48,9 @@ fun ProfileDialog(m: Matrix, close: () -> Unit) {
             if (name.isEmpty()) name = it.optString("displayname")
         }
     }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { picture = it }
+    var cropping by remember { mutableStateOf<Uri?>(null) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { cropping = it }
+    cropping?.let { source -> CropPicture(source, 1f, round = true) { if (it != null) picture = it; cropping = null } }
     AlertDialog(onDismissRequest = close, title = { Text("Profil") },
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

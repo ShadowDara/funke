@@ -16,7 +16,7 @@ fun visible(all: List<Msg>): List<Pair<Msg, Map<String, Int>>> {
     return live.filter { it.type !in hidden }.map { m ->
         // Nur der ursprüngliche Absender darf seine Nachricht ändern.
         val edit = edits[m.id]?.lastOrNull { it.sender == m.sender }
-        (if (edit == null) m else m.copy(body = edit.body, data = if (m.type == "m.location") edit.data else m.data)) to
+        (if (edit == null) m else m.copy(body = edit.body, data = if (m.type == "m.location" || m.type in textTypes) edit.data else m.data)) to
             (reactions[m.id]?.distinctBy { it.sender to it.body }?.groupingBy { it.body }?.eachCount() ?: emptyMap())
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -265,6 +266,7 @@ fun Chat(m: Matrix, room: Room, start: String? = null, back: () -> Unit) {
         }
     ) { pad ->
         Box(Modifier.fillMaxSize().padding(pad)) {
+        WallpaperLayer(room.id)
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), state = list, reverseLayout = true) {
             m.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
             // Noch nicht gesendete Nachrichten stehen ganz unten.
@@ -332,9 +334,19 @@ fun Chat(m: Matrix, room: Room, start: String? = null, back: () -> Unit) {
                                 Box(Modifier.size(160.dp)) { Picture(m, msg.url, {}) { selected = msg } }
                             else if (msg.url.isNotEmpty()) {
                                 if (!media) TextButton({ wanted = msg.url; saver.launch(msg.body) }) { Text("${msg.body} speichern") }
-                            } else Text(highlight(rich((if (msg.type == "m.emote") "* ${m.name(msg.sender)} " else "") + if (msg.ref.isEmpty()) msg.body else
-                                msg.body.lines().dropWhile { it.startsWith("> ") }.joinToString("\n").trim(),
-                                MaterialTheme.colorScheme.primary), words, MaterialTheme.colorScheme.inversePrimary))
+                            } else {
+                                val prefix = if (msg.type == "m.emote") "* ${m.name(msg.sender)} " else ""
+                                val source = remember(msg.data, msg.type) { if (msg.type in textTypes) parseHtml(msg.data) else null }
+                                var revealed by remember(msg.id, msg.data) { mutableStateOf(emptySet<Int>()) }
+                                val accent = MaterialTheme.colorScheme.primary
+                                val cover = MaterialTheme.colorScheme.outline
+                                val content = if (source != null) buildAnnotatedString {
+                                    append(prefix)
+                                    append(formatted(source, accent, cover, revealed) { revealed = revealed + it })
+                                } else rich(prefix + if (msg.ref.isEmpty()) msg.body else
+                                    msg.body.lines().dropWhile { it.startsWith("> ") }.joinToString("\n").trim(), accent)
+                                Text(highlight(content, words, MaterialTheme.colorScheme.inversePrimary))
+                            }
                             if (msg.body.startsWith("👤 ")) Regex("matrix\\.to/#/(@\\S+)").find(msg.body)?.let { hit ->
                                 TextButton({ m.create("", hit.groupValues[1], true) }) { Text("Chat starten") }
                             }
@@ -380,7 +392,8 @@ fun Chat(m: Matrix, room: Room, start: String? = null, back: () -> Unit) {
                     Text(if (msg.id in room.pinned) "Nicht mehr anheften" else "Für alle anheften")
                 }
                 if (msg.sender == m.me) {
-                    if (msg.type == "m.text") TextButton({ edit = msg; reply = null; text = msg.body; selected = null }) { Text("Bearbeiten") }
+                    // Spoiler kann Funke nicht senden; Bearbeiten würde sie zerstören.
+                    if (msg.type == "m.text" && parseHtml(msg.data)?.hasSpoiler != true) TextButton({ edit = msg; reply = null; text = msg.body; selected = null }) { Text("Bearbeiten") }
                     TextButton({ m.delete(room.id, msg.id); selected = null }) { Text("Löschen") }
                 }
             }

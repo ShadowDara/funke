@@ -59,7 +59,7 @@ fun SendPreview(m: Matrix, room: String, files: List<Uri>, close: () -> Unit) {
                         preview.second?.let { Image(it, preview.first, Modifier.fillMaxWidth().height(200.dp)) } ?: Text("📄 ${preview.first}")
                         val mime = context.contentResolver.getType(uri).orEmpty()
                         if (Build.VERSION.SDK_INT >= 28 && mime.startsWith("image/") && mime != "image/gif")
-                            TextButton({ editing = original }) { Text("✏️ Bearbeiten") }
+                            TextButton({ editing = original }) { Text("✂️ Zuschneiden & bearbeiten") }
                         OutlinedTextField(captions[original].orEmpty(), { captions[original] = it }, Modifier.fillMaxWidth(),
                             placeholder = { Text("Bildunterschrift") })
                     }

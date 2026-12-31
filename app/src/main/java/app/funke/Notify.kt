@@ -58,7 +58,10 @@ class Notify(context: Context, params: WorkerParameters) : Worker(context, param
                         if (e.optString("type") == "m.room.encrypted") e =
                             runCatching { Sessions.crypto(context, slot).decrypt(e, room) }.getOrNull() ?: e
                         invite = e.optString("type") == "m.room.member"
-                        val body = e.optJSONObject("content")?.optString("body").orEmpty()
+                        val content = e.optJSONObject("content")
+                        // Spoiler gehören nicht in die Benachrichtigung.
+                        val spoiler = parseHtml(content?.optString("formatted_body").orEmpty())?.takeIf { it.hasSpoiler }
+                        val body = spoiler?.masked() ?: content?.optString("body").orEmpty()
                         val ringing = e.optString("type") == "m.call.invite"
                         val isPoll = e.optString("type").endsWith("poll.start")
                         Line(if (ringing) "📞 Eingehender Anruf, zum Annehmen antippen" else if (invite) "Einladung" else if (isPoll) "📊 Neue Umfrage" else body.ifEmpty { "🔒 Neue Nachricht" }, item.optLong("ts"),

@@ -123,8 +123,14 @@ fun CameraButton(m: Matrix, room: String) {
     var video by rememberSaveable { mutableStateOf(false) }
 
     fun uri(f: File) = FileProvider.getUriForFile(context, "app.funke.files", f)
+    var shot by remember { mutableStateOf<Uri?>(null) }
+    shot?.let { SendPreview(m, room, listOf(it)) { shot = null } }
     fun done(ok: Boolean) {
         val f = File(path)
+        if (!video) {
+            if (ok && f.length() > 0) shot = uri(f) else f.delete()
+            return
+        }
         // Manche Kamera-Apps melden bei Videos keinen Erfolg, obwohl die Datei da ist.
         if ((ok || video) && f.length() > 0) m.upload(room, uri(f)).invokeOnCompletion { f.delete() } else f.delete()
     }
@@ -132,6 +138,8 @@ fun CameraButton(m: Matrix, room: String) {
     val film = rememberLauncherForActivityResult(Capture(true)) { done(it) }
     fun launch() {
         val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        // Alte Aufnahmen aufräumen, die nach der Vorschau liegen geblieben sind.
+        dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }?.forEach { it.delete() }
         val f = File(dir, (if (video) "Video-" else "Foto-") + System.currentTimeMillis() + if (video) ".mp4" else ".jpg")
         path = f.path
         runCatching { (if (video) film else photo).launch(uri(f)) }.onFailure { m.error = "Keine Kamera-App gefunden" }

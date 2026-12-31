@@ -58,17 +58,25 @@ fun RoomInfo(m: Matrix, room: Room, close: () -> Unit) {
         runCatching { m.call("GET", "${path(room.id)}/state/m.room.power_levels").getJSONObject("users") }
             .onSuccess { u -> levels = u.keys().asSequence().associateWith { u.getInt(it) } }
     }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { file ->
-        if (file != null) m.run {
-            val url = m.uploadAvatar(file)
-            m.setState(room.id, "m.room.avatar", JSONObject().put("url", url))
-            m.avatars[room.id] = url
+    var cropping by remember { mutableStateOf<android.net.Uri?>(null) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { cropping = it }
+    cropping?.let { source ->
+        CropPicture(source, 1f, round = true) { file ->
+            cropping = null
+            if (file != null) m.run {
+                val url = m.uploadAvatar(file)
+                m.setState(room.id, "m.room.avatar", JSONObject().put("url", url))
+                m.avatars[room.id] = url
+            }
         }
     }
     AlertDialog(onDismissRequest = close, title = { Text(m.title(room)) },
         text = {
             Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
                 Text(if (room.encrypted) "Ende-zu-Ende verschlüsselt" else "Nicht verschlüsselt")
+                var wallpaper by remember { mutableStateOf(false) }
+                TextButton({ wallpaper = true }) { Text("Chat-Hintergrund") }
+                if (wallpaper) WallpaperDialog(room.id) { wallpaper = false }
                 m.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
                 OutlinedTextField(topic, { topic = it }, label = { Text("Beschreibung") }, maxLines = 4)

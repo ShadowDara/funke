@@ -82,9 +82,23 @@ fun Matrix.deleteChat(room: String) {
 /** Verlassene Chats bleiben wie bei WhatsApp stehen, sofern etwas gespeichert ist. */
 fun Matrix.dropRoom(id: String) {
     val room = rooms[id] ?: return
-    if (!room.space && room.status.isEmpty() && archive?.oldest(id) != null)
+    val store = archive
+    if (!room.space && room.status.isEmpty() && store?.oldest(id) != null) {
+        store.markLeft(id, title(room))
         rooms[id] = room.copy(left = true, invite = false, unread = 0, prev = null)
-    else rooms.remove(id)
+    } else rooms.remove(id)
+}
+
+/** Stellt verlassene Chats aus dem Speicher wieder in die Liste, etwa nach neuem Anmelden. */
+suspend fun Matrix.restoreLeft() {
+    val store = archive ?: return
+    // Schon im Zwischenspeicher stehende bekommen nachträglich ihre Markierung.
+    val cached = rooms.values.filter { it.left }.map { it.id to title(it) }
+    val missing = withContext(Dispatchers.IO) {
+        cached.forEach { (id, name) -> store.markLeft(id, name) }
+        store.leftRooms().map { (id, name) -> Room(id, name, store.read(id).takeLast(100), left = true) }
+    }
+    missing.filter { it.id !in rooms }.forEach { rooms[it.id] = it }
 }
 
 /** Schreibt, was der Sync gerade gebracht hat. Bleibt bei einem Fehler für den nächsten Versuch liegen. */
@@ -97,11 +111,20 @@ suspend fun Matrix.flushArchive() {
             gaps.forEach { (room, token) -> store.addGap(room, token) }
             batches.forEach { (room, msgs) -> store.add(room, msgs) }
         }
+        if (Privacy.archive(getApplication())) batches.forEach { (room, msgs) -> wantPhotos(store, room, msgs) }
         repeat(minOf(batches.size, archiveQueue.size)) { archiveQueue.removeAt(0) }
         repeat(minOf(gaps.size, archiveGaps.size)) { archiveGaps.removeAt(0) }
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) { archiveStatus = "Speichern fehlgeschlagen: ${e.message}" }
 }
+
+/** Merkt Fotos zum Herunterladen vor. */
+private fun Matrix.wantPhotos(store: Archive, room: String, msgs: List<Msg>) {
+    msgs.filter { (it.type == "m.image" || it.type == "m.sticker") && it.url.isNotEmpty() && !store.hasMedia(room, it.url) }
+        .forEach { if (room to it.url !in photos) photos.add(room to it.url) }
+}
+
+private fun Matrix.mayDownload() = Privacy.archiveMobile(getApplication()) || onWifi()
 
 /** WLAN ohne Datenlimit; ein Handy-Hotspot zählt damit als mobile Daten. */
 private fun Matrix.onWifi(): Boolean {
@@ -114,11 +137,18 @@ private fun Matrix.onWifi(): Boolean {
 /** Holt den Verlauf aller Chats, reihum eine Seite je Chat, damit Neues überall zuerst da ist. */
 private suspend fun Matrix.fillArchive(store: Archive) {
     var lastCare = 0L
+    var scanned = false
+    photos.clear()
     while (currentCoroutineContext().isActive) {
         // Ohne Verschlüsselung würden alle alten Nachrichten unlesbar gespeichert.
         if (crypto == null) { delay(1000); continue }
         val open = rooms.values.filter { !it.invite && !it.space && it.status.isEmpty() && !it.left }.map { it.id }
         if (open.isEmpty()) { delay(2000); continue } // erster Sync läuft noch
+        if (!scanned) {
+            // Einmal je Start: Fotos zu bereits gespeicherten Nachrichten nachholen.
+            open.forEach { id -> wantPhotos(store, id, withContext(Dispatchers.IO) { store.read(id) }) }
+            scanned = true
+        }
         var left = 0
         var failed = ""
         var waiting = false
@@ -127,23 +157,39 @@ private suspend fun Matrix.fillArchive(store: Archive) {
                 val task = withContext(Dispatchers.IO) { store.tasks(room).firstOrNull() } ?: continue
                 left++
                 // Vor jeder Seite prüfen, damit beim Verlassen des WLANs sofort Schluss ist.
-                if (!onWifi()) { waiting = true; continue }
+                if (!mayDownload()) { waiting = true; continue }
                 archiveStatus = "Verlauf wird geladen …"
                 val from = if (task.token.isEmpty()) "" else "&from=${Uri.encode(task.token)}"
                 val res = call("GET", "rooms/${Uri.encode(room)}/messages?dir=b&limit=100$from")
-                withContext(Dispatchers.IO) {
+                val page = withContext(Dispatchers.IO) {
                     val chunk = res.getJSONArray("chunk")
                     val msgs = (0 until chunk.length()).mapNotNull { parse(chunk.getJSONObject(it), room) }
                     val added = store.add(room, msgs)
                     val end = res.optString("end")
                     val done = end.isEmpty() || end == task.token || (task.stopAtKnown && msgs.isNotEmpty() && added == 0)
                     store.advance(room, task, if (done) null else task.copy(token = end))
+                    msgs
                 }
+                wantPhotos(store, room, page)
                 delay(300) // den Server nicht überrennen
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { failed = e.message.orEmpty(); delay(5000) }
         }
-        if (left == 0) {
+        // Einige Fotos je Runde, damit der Text nicht warten muss.
+        var fetched = 0
+        while (photos.isNotEmpty() && fetched < 20 && mayDownload()) {
+            val (room, url) = photos.removeAt(0)
+            fetched++
+            try {
+                val bytes = download(url)
+                if (bytes.size <= 25_000_000) withContext(Dispatchers.IO) { store.putMedia(room, url, bytes) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { failed = e.message.orEmpty() } // beim nächsten Start erneut
+        }
+        if (left == 0 && photos.isNotEmpty()) {
+            archiveStatus = if (mayDownload()) "Fotos werden geladen, noch ${photos.size}" else "Wartet auf WLAN, noch ${photos.size} Fotos"
+            delay(if (fetched > 0) 300 else 10_000)
+        } else if (left == 0) {
             if (System.currentTimeMillis() - lastCare > 600_000) {
                 runCatching { care(store, open) }
                 lastCare = System.currentTimeMillis()

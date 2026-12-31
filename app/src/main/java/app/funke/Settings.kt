@@ -251,14 +251,27 @@ fun SettingsScreen(accounts: Accounts, close: () -> Unit) {
 
             HorizontalDivider()
 
+            var wallpaper by remember { mutableStateOf(false) }
+            TextButton({ wallpaper = true }) { Text("Chat-Hintergrund für alle Chats") }
+            if (wallpaper) WallpaperDialog(Wallpaper.ALL) { wallpaper = false }
+
             SectionTitle("Speicher")
             SettingsToggle(
                 title = "Alle Nachrichten lokal speichern",
-                subtitle = "Lädt den gesamten Verlauf nur im WLAN verschlüsselt auf dieses Gerät, für Suche und Lesen ohne Netz. " +
-                    "Ausschalten behält Gespeichertes. Fotos und Dateien sind nicht enthalten.",
+                subtitle = "Lädt den gesamten Verlauf verschlüsselt auf dieses Gerät, für Suche und Lesen ohne Netz. " +
+                    "Fotos sind enthalten, Videos und Dateien nicht. Ausschalten behält Gespeichertes.",
                 checked = archive,
                 onChange = { switchArchive(it) }
             )
+            if (archive) {
+                var mobile by remember { mutableStateOf(Privacy.archiveMobile(context)) }
+                SettingsToggle(
+                    title = "Auch über mobile Daten laden",
+                    subtitle = "Sonst nur im WLAN. Kann viel Datenvolumen verbrauchen.",
+                    checked = mobile,
+                    onChange = { mobile = it; Privacy.set(context, "archiveMobile", it) }
+                )
+            }
             if (archive) accounts.list.filter { it.loggedIn }.forEach {
                 Text("${it.me}: ${it.archiveStatus.ifEmpty { "wird vorbereitet" }}", style = MaterialTheme.typography.bodySmall)
             }
